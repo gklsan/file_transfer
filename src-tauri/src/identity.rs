@@ -1,0 +1,77 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Identity {
+    pub device_id: Uuid,
+    pub device_name: String,
+    pub save_folder: PathBuf,
+}
+
+pub struct IdentityState(pub Mutex<Identity>);
+
+fn default_device_name() -> String {
+    hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "gklsanTrans Device".to_string())
+}
+
+/// Local testing support: running two instances on the same machine (e.g. via
+/// `GKLSANTRANS_PROFILE=b`) needs two independent identities. TCP/UDP ports
+/// don't need profile-specific offsets (control/data ports are OS-assigned,
+/// and the discovery socket uses SO_REUSEPORT), so only the identity file
+/// needs suffixing.
+fn identity_file_name() -> String {
+    match std::env::var("GKLSANTRANS_PROFILE") {
+        Ok(profile) if !profile.is_empty() => format!("identity-{profile}.json"),
+        _ => "identity.json".to_string(),
+    }
+}
+
+fn identity_file(app: &AppHandle) -> PathBuf {
+    let dir = app.path().app_data_dir().expect("app data dir");
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join(identity_file_name())
+}
+
+fn default_save_folder(app: &AppHandle) -> PathBuf {
+    if cfg!(target_os = "android") {
+        return app
+            .path()
+            .app_data_dir()
+            .expect("app data dir")
+            .join("received");
+    }
+    app.path()
+        .download_dir()
+        .unwrap_or_else(|_| app.path().app_data_dir().expect("app data dir"))
+        .join("gklsanTrans")
+}
+
+pub fn load_or_create(app: &AppHandle) -> Identity {
+    let path = identity_file(app);
+    if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(identity) = serde_json::from_slice::<Identity>(&bytes) {
+            return identity;
+        }
+    }
+    let identity = Identity {
+        device_id: Uuid::new_v4(),
+        device_name: default_device_name(),
+        save_folder: default_save_folder(app),
+    };
+    save(app, &identity);
+    identity
+}
+
+pub fn save(app: &AppHandle, identity: &Identity) {
+    let path = identity_file(app);
+    if let Ok(bytes) = serde_json::to_vec_pretty(identity) {
+        let _ = std::fs::write(path, bytes);
+    }
+}

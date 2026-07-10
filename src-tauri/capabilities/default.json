@@ -5,10 +5,6 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
-    "dialog:default",
-    "fs:default",
-    "fs:allow-write",
-    "fs:allow-mkdir"
+    "opener:default"
   ]
 }

@@ -4,36 +4,89 @@
     <meta charset="UTF-8" />
     <link rel="stylesheet" href="styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri App</title>
+    <title>gklsanTrans</title>
     <script type="module" src="/main.js" defer></script>
   </head>
 
   <body>
-    <main class="container">
-      <h1>Welcome to Tauri</h1>
-
-      <div class="row">
-        <a href="https://tauri.app" target="_blank">
-          <img src="/assets/tauri.svg" class="logo tauri" alt="Tauri logo" />
-        </a>
-        <a
-          href="https://developer.mozilla.org/en-US/docs/Web/JavaScript"
-          target="_blank"
-        >
-          <img
-            src="/assets/javascript.svg"
-            class="logo vanilla"
-            alt="JavaScript logo"
-          />
-        </a>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>gklsanTrans</h1>
       </div>
-      <p>Click on the Tauri logo to learn more about the framework</p>
+      <div class="device-chip" id="device-chip">
+        <span id="device-name-label">this device</span>
+        <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
+      </div>
+    </header>
 
-      <form class="row" id="greet-form">
-        <input id="greet-input" placeholder="Enter a name..." />
-        <button type="submit">Greet</button>
-      </form>
-      <p id="greet-msg"></p>
+    <main class="container">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Nearby devices</h2>
+          <span class="hint" id="peer-count">searching…</span>
+        </div>
+        <ul id="peer-list" class="peer-list"></ul>
+        <p id="peer-empty" class="empty-state">
+          No devices found yet. Open gklsanTrans on another device on the same WiFi network.
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Transfers</h2>
+        </div>
+        <div id="transfer-list" class="transfer-list"></div>
+        <p id="transfer-empty" class="empty-state">No transfers yet.</p>
+      </section>
     </main>
+
+    <!-- Incoming transfer request modal -->
+    <div id="incoming-overlay" class="overlay hidden">
+      <div class="modal">
+        <h2>Incoming files</h2>
+        <p><strong id="incoming-from"></strong> wants to send you:</p>
+        <ul id="incoming-file-list" class="file-list"></ul>
+        <p class="hint" id="incoming-total"></p>
+        <div class="modal-actions">
+          <button id="incoming-reject" class="btn btn-secondary">Reject</button>
+          <button id="incoming-accept" class="btn btn-primary">Accept</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings panel -->
+    <div id="settings-overlay" class="overlay hidden">
+      <div class="modal">
+        <h2>Settings</h2>
+
+        <label class="field">
+          <span>Device name</span>
+          <input id="settings-device-name" type="text" />
+        </label>
+
+        <label class="field">
+          <span>Save received files to</span>
+          <div class="field-row">
+            <input id="settings-save-folder" type="text" readonly />
+            <button id="settings-choose-folder" class="btn btn-secondary">Choose…</button>
+          </div>
+        </label>
+
+        <label class="field field-checkbox">
+          <input id="settings-quick-mode" type="checkbox" />
+          <span>Quick mode (parallel transfers)</span>
+        </label>
+
+        <label class="field">
+          <span>Max parallel connections</span>
+          <input id="settings-max-parallel" type="number" min="1" max="16" />
+        </label>
+
+        <div class="modal-actions">
+          <button id="settings-close" class="btn btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>
