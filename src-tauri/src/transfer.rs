@@ -389,7 +389,9 @@ async fn run_send(
 ) -> std::io::Result<()> {
     let transfer_id = manifest.transfer_id;
 
-    let mut control = TcpStream::connect(control_addr).await?;
+    let mut control = TcpStream::connect(control_addr).await.map_err(|e| {
+        std::io::Error::new(e.kind(), format!("connecting to {control_addr}: {e}"))
+    })?;
     write_framed(&mut control, &manifest).await?;
     let decision: TransferDecision = read_framed(&mut control).await?;
 
@@ -454,7 +456,9 @@ async fn send_one_file(
     path: &str,
     meta: &FileMeta,
 ) -> std::io::Result<()> {
-    let mut stream = TcpStream::connect(data_addr).await?;
+    let mut stream = TcpStream::connect(data_addr).await.map_err(|e| {
+        std::io::Error::new(e.kind(), format!("connecting to {data_addr}: {e}"))
+    })?;
     let header = FileHeader {
         file_name: meta.name.clone(),
         file_size: meta.size,

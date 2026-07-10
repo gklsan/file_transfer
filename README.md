@@ -128,13 +128,44 @@ Output: `src-tauri\target\release\bundle\msi\*.msi` and
 
 ### Android
 
+**Don't build `--apk --debug` with no target filter** — that produces a
+"universal" APK bundling all 4 CPU architectures with unstripped debug
+native libraries and no code shrinking, which comes out to **~475MB**.
+Always restrict to your phone's architecture with `-t` (almost every phone
+made since ~2017 is `aarch64`; check yours under Settings → About phone →
+if unsure, `aarch64` is a safe default):
+
 ```bash
-npx tauri android build --apk --debug
+# Small + directly installable (debug-signed automatically by Gradle):
+npx tauri android build --apk --debug -t aarch64   # ~129MB
+
+# Much smaller (release optimizations + R8 shrinking), but UNSIGNED —
+# Android refuses to install unsigned APKs, see signing below:
+npx tauri android build --apk -t aarch64            # ~6.9MB
 ```
-Output: `src-tauri/gen/android/app/build/outputs/apk/**/*.apk`, installable
-via `adb install <path-to-apk>`. For a signed release build (Play Store or
-distributing outside Google's warning banner), you'll need a keystore —
-not set up in this project yet (debug-signed APK is fine for sideloading).
+
+Output: `src-tauri/gen/android/app/build/outputs/apk/universal/{debug,release}/*.apk`.
+Install via `adb install <path-to-apk>`, or copy the file to the phone and
+tap it (allow "install from unknown sources" the first time).
+
+**Getting the small release build installable**: a release build has no
+signing config by default (only debug builds get auto-signed by Gradle with
+`~/.android/debug.keystore`). For your own testing, it's fine to sign the
+release APK with that same debug keystore — not valid for Play Store
+distribution, but perfectly fine for sideloading to your own device:
+
+```bash
+BT=~/Library/Android/sdk/build-tools/34.0.0   # match an installed version
+OUT=src-tauri/gen/android/app/build/outputs/apk/universal/release
+"$BT/zipalign" -f -p 4 "$OUT/app-universal-release-unsigned.apk" "$OUT/aligned.apk"
+"$BT/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android \
+  --key-pass pass:android --ks-key-alias androiddebugkey \
+  --out "$OUT/gklsanTrans-release-signed.apk" "$OUT/aligned.apk"
+rm "$OUT/aligned.apk" "$OUT/aligned.apk.idsig"
+```
+Result: a ~7MB, installable, release-optimized APK. For an actual Play
+Store / public release, generate a real release keystore instead of reusing
+the debug one — not set up in this project yet.
 
 **Run it live for development:**
 ```bash
