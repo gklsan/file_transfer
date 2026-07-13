@@ -30,6 +30,14 @@ server, no account.
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
+  > **If you also have Rust installed via Homebrew**: check `which rustc`
+  > afterwards. If it prints `/usr/local/bin/rustc` or
+  > `/opt/homebrew/bin/rustc` instead of `$HOME/.cargo/bin/rustc`, Homebrew's
+  > (older) rustc is shadowing rustup's — see
+  > [Troubleshooting](#troubleshooting) for the permanent fix. This causes
+  > `cargo build`/Android build failures like
+  > `rustc X.Y.Z is not supported by the following packages` since some
+  > dependencies need a newer compiler than Homebrew's formula ships.
 - Node.js 18+ (any recent LTS). Via [nvm](https://github.com/nvm-sh/nvm):
   ```bash
   nvm install 18
@@ -131,41 +139,36 @@ Output: `src-tauri\target\release\bundle\msi\*.msi` and
 **Don't build `--apk --debug` with no target filter** — that produces a
 "universal" APK bundling all 4 CPU architectures with unstripped debug
 native libraries and no code shrinking, which comes out to **~475MB**.
-Always restrict to your phone's architecture with `-t` (almost every phone
-made since ~2017 is `aarch64`; check yours under Settings → About phone →
-if unsure, `aarch64` is a safe default):
+Always restrict to your phone's architecture (almost every phone made since
+~2017 is `aarch64`; check yours under Settings → About phone if unsure).
 
+**Recommended — small AND directly installable in one command:**
 ```bash
-# Small + directly installable (debug-signed automatically by Gradle):
+npm run android:release             # aarch64 by default, ~6.9MB
+npm run android:release -- armv7    # or: aarch64 | armv7 | i686 | x86_64
+```
+This runs [`scripts/android-release-signed.sh`](scripts/android-release-signed.sh):
+builds a release APK (LTO + strip + R8 shrinking) for the target
+architecture, then zipaligns and signs it with your local
+`~/.android/debug.keystore` — so the result is small **and** installable
+without any extra steps. Output:
+`src-tauri/gen/android/app/build/outputs/apk/universal/release/gklsanTrans-release-signed.apk`.
+Install via `adb install <path>` or copy it to the phone and tap it (allow
+"install from unknown sources" the first time). Only files with
+**`-signed`** in the name are ever installable —
+`app-universal-release-unsigned.apk` (the plain Gradle output, also present
+alongside it) will fail with "app not installed as package appears to be
+invalid" if you tap it directly, since it has no signature at all.
+
+Signing with the debug keystore is fine for sideloading to your own
+device, but **not valid for Play Store distribution** — that needs a real
+release keystore, not set up in this project yet.
+
+**Quick debug build** (no signing step needed, Gradle auto-signs debug
+builds, but bigger since nothing is optimized/shrunk):
+```bash
 npx tauri android build --apk --debug -t aarch64   # ~129MB
-
-# Much smaller (release optimizations + R8 shrinking), but UNSIGNED —
-# Android refuses to install unsigned APKs, see signing below:
-npx tauri android build --apk -t aarch64            # ~6.9MB
 ```
-
-Output: `src-tauri/gen/android/app/build/outputs/apk/universal/{debug,release}/*.apk`.
-Install via `adb install <path-to-apk>`, or copy the file to the phone and
-tap it (allow "install from unknown sources" the first time).
-
-**Getting the small release build installable**: a release build has no
-signing config by default (only debug builds get auto-signed by Gradle with
-`~/.android/debug.keystore`). For your own testing, it's fine to sign the
-release APK with that same debug keystore — not valid for Play Store
-distribution, but perfectly fine for sideloading to your own device:
-
-```bash
-BT=~/Library/Android/sdk/build-tools/34.0.0   # match an installed version
-OUT=src-tauri/gen/android/app/build/outputs/apk/universal/release
-"$BT/zipalign" -f -p 4 "$OUT/app-universal-release-unsigned.apk" "$OUT/aligned.apk"
-"$BT/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android \
-  --key-pass pass:android --ks-key-alias androiddebugkey \
-  --out "$OUT/gklsanTrans-release-signed.apk" "$OUT/aligned.apk"
-rm "$OUT/aligned.apk" "$OUT/aligned.apk.idsig"
-```
-Result: a ~7MB, installable, release-optimized APK. For an actual Play
-Store / public release, generate a real release keystore instead of reusing
-the debug one — not set up in this project yet.
 
 **Run it live for development:**
 ```bash
@@ -231,6 +234,27 @@ Artifacts section) for 90 days by default.
 
 ## Troubleshooting
 
+- **Android/cargo build fails with `rustc X.Y.Z is not supported by the
+  following packages` (e.g. `darling`, `plist`, `time` requiring a newer
+  rustc)**: you have Rust installed both via [rustup](https://rustup.rs) and
+  via Homebrew, and Homebrew's older `rustc` is winning the `PATH` race.
+  This happens because `~/.zshenv` sourcing `. "$HOME/.cargo/env"` early
+  prepends `~/.cargo/bin`, but Homebrew's `brew shellenv` (typically in
+  `~/.zprofile`, which runs *after* `.zshenv` for login shells) prepends
+  `/usr/local/bin` or `/opt/homebrew/bin` again afterwards — and since
+  `~/.zshrc` sourcing `cargo/env` a second time is a no-op (it only
+  prepends if `~/.cargo/bin` isn't already in `PATH`), Homebrew ends up
+  first. Confirm with `which rustc` — it should print something under
+  `$HOME/.cargo/bin`, not `/usr/local/bin` or `/opt/homebrew/bin`.
+  **Permanent fix**: add this as the very last line of `~/.zshrc`:
+  ```bash
+  export PATH="$HOME/.cargo/bin:$PATH"
+  ```
+  Open a new terminal (or `source ~/.zshrc`) and re-check `which rustc`.
+  This project's `~/.zshrc` already has this fix applied as of the initial
+  setup — if you're on a different machine or it regressed, this is the fix
+  to reapply. Doesn't require uninstalling Homebrew's `rust` formula, just
+  makes rustup's shim win.
 - **`npm install` warns about plaintext HTTP to the npm registry**: that's
   a pre-existing `registry=http://...` entry in your global `~/.npmrc`,
   unrelated to this project. Consider switching it to `https://` at some
