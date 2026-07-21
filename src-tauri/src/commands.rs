@@ -1,11 +1,15 @@
 use crate::discovery::{PeerInfo, PeerTable};
 use crate::identity::IdentityState;
-use crate::transfer::{self, QuickModeState};
+use crate::transfer::{self, PickedFile, QuickModeState};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
+
+#[cfg(target_os = "android")]
+use tauri_plugin_android_fs::AndroidFsExt;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,10 +30,18 @@ pub struct QuickModeDto {
 pub fn get_identity(app: AppHandle) -> IdentityDto {
     let state = app.state::<IdentityState>();
     let id = state.0.lock().unwrap();
+    // On Android, received files are saved to the public Downloads directory
+    // via MediaStore (see transfer::receive_to_public_downloads), not to
+    // `id.save_folder` (which is only used to size a now-unused private dir).
+    let save_folder = if cfg!(target_os = "android") {
+        "Downloads".to_string()
+    } else {
+        id.save_folder.display().to_string()
+    };
     IdentityDto {
         device_id: id.device_id.to_string(),
         device_name: id.device_name.clone(),
-        save_folder: id.save_folder.display().to_string(),
+        save_folder,
     }
 }
 
@@ -78,9 +90,9 @@ pub async fn list_peers(app: AppHandle) -> Vec<PeerInfo> {
 }
 
 #[tauri::command]
-pub async fn send_files(app: AppHandle, peer_id: String, paths: Vec<String>) -> Result<String, String> {
+pub async fn send_files(app: AppHandle, peer_id: String, files: Vec<PickedFile>) -> Result<String, String> {
     let peer_uuid = Uuid::parse_str(&peer_id).map_err(|e| e.to_string())?;
-    let transfer_id = transfer::send(app, peer_uuid, paths)
+    let transfer_id = transfer::send(app, peer_uuid, files)
         .await
         .map_err(|e| e.to_string())?;
     Ok(transfer_id.to_string())
@@ -94,15 +106,48 @@ pub async fn respond_to_transfer(app: AppHandle, transfer_id: String, accept: bo
 
 /// Wraps the native file picker as a plain command so the bundler-less
 /// vanilla frontend doesn't need to load `@tauri-apps/plugin-dialog`'s JS.
+///
+/// On Android the dialog plugin's file picker returns `content://` URIs,
+/// which the transfer/save-picker plugins can't open as filesystem paths.
+/// We instead use `tauri-plugin-android-fs`'s picker there, which resolves
+/// the URI into a real, openable file descriptor.
 #[tauri::command]
-pub async fn pick_files(app: AppHandle) -> Vec<String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog().file().pick_files(move |result| {
-        let _ = tx.send(result);
-    });
-    match rx.await {
-        Ok(Some(paths)) => paths.into_iter().map(|p| p.to_string()).collect(),
-        _ => Vec::new(),
+pub async fn pick_files(app: AppHandle) -> Vec<PickedFile> {
+    #[cfg(target_os = "android")]
+    {
+        let afs = app.android_fs_async();
+        let Ok(uris) = afs.picker().pick_files(None, &["*/*"], false).await else {
+            return Vec::new();
+        };
+        let mut files = Vec::with_capacity(uris.len());
+        for uri in uris {
+            let name = afs.get_name_or_last_path_segment(&uri).await;
+            let Ok(id) = uri.to_json_string() else { continue };
+            files.push(PickedFile { id, name });
+        }
+        files
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog().file().pick_files(move |result| {
+            let _ = tx.send(result);
+        });
+        match rx.await {
+            Ok(Some(paths)) => paths
+                .into_iter()
+                .map(|p| {
+                    let id = p.to_string();
+                    let name = std::path::Path::new(&id)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&id)
+                        .to_string();
+                    PickedFile { id, name }
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 }
 

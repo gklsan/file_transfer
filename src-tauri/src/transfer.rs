@@ -12,6 +12,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+#[cfg(target_os = "android")]
+use tauri_plugin_android_fs::{AndroidFsExt, FsUri, PublicGeneralPurposeDir};
+
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const IO_BUF_SIZE: usize = 64 * 1024;
 
@@ -21,6 +24,52 @@ const IO_BUF_SIZE: usize = 64 * 1024;
 pub struct FileMeta {
     pub name: String,
     pub size: u64,
+}
+
+/// A file chosen via `pick_files`. `id` is opaque to the frontend: on desktop
+/// it's a real filesystem path, on Android it's a JSON-encoded
+/// `FsUri` (files picked via Storage Access Framework are exposed only as
+/// `content://` URIs, which `std`/`tokio` fs calls cannot open directly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedFile {
+    pub id: String,
+    pub name: String,
+}
+
+/// Reads the size of a picked file, resolving Android content URIs via the
+/// android-fs plugin and falling back to `std`/`tokio` fs elsewhere.
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+async fn source_len(app: &AppHandle, id: &str) -> std::io::Result<u64> {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(uri) = FsUri::from_json_str(id) {
+            return app
+                .android_fs_async()
+                .get_len(&uri)
+                .await
+                .map_err(std::io::Error::from);
+        }
+    }
+    Ok(tokio::fs::metadata(id).await?.len())
+}
+
+/// Opens a picked file for reading, resolving Android content URIs via the
+/// android-fs plugin and falling back to `tokio::fs` elsewhere.
+#[cfg_attr(not(target_os = "android"), allow(unused_variables))]
+async fn open_source(app: &AppHandle, id: &str) -> std::io::Result<tokio::fs::File> {
+    #[cfg(target_os = "android")]
+    {
+        if let Ok(uri) = FsUri::from_json_str(id) {
+            let std_file = app
+                .android_fs_async()
+                .open_file_readable(&uri)
+                .await
+                .map_err(std::io::Error::from)?;
+            return Ok(tokio::fs::File::from_std(std_file));
+        }
+    }
+    tokio::fs::File::open(id).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -209,7 +258,18 @@ pub async fn respond(app: AppHandle, transfer_id: Uuid, accept: bool) -> std::io
         return Ok(());
     }
 
-    let data_listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await?;
+    let data_listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], 0))).await {
+        Ok(l) => l,
+        Err(e) => {
+            let decision = TransferDecision {
+                transfer_id,
+                accepted: false,
+                data_port: 0,
+            };
+            let _ = write_framed(&mut stream, &decision).await;
+            return Err(e);
+        }
+    };
     let data_port = data_listener.local_addr()?.port();
 
     let decision = TransferDecision {
@@ -278,14 +338,43 @@ async fn receive_one_file(
     mut stream: TcpStream,
     save_folder: &Path,
 ) -> std::io::Result<()> {
+    let _ = save_folder; // only used on desktop; see below
     let header: FileHeader = read_framed(&mut stream).await?;
 
     let safe_name = Path::new(&header.file_name)
         .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
-    let dest_path = save_folder.join(safe_name);
-    let mut file = tokio::fs::File::create(&dest_path).await?;
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?
+        .to_owned();
 
+    #[cfg(target_os = "android")]
+    receive_to_public_downloads(app, transfer_id, &mut stream, &header, &safe_name).await?;
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let dest_path = save_folder.join(&safe_name);
+        let mut file = tokio::fs::File::create(&dest_path).await?;
+        stream_body(app, transfer_id, &mut stream, &mut file, &header).await?;
+    }
+
+    let _ = app.emit(
+        "transfer-complete",
+        FileDoneDto {
+            transfer_id,
+            file_name: header.file_name,
+        },
+    );
+    Ok(())
+}
+
+/// Streams the file body from `stream` into `file`, emitting progress events.
+/// Shared by desktop (plain file) and Android (MediaStore-backed file) receive paths.
+async fn stream_body(
+    app: &AppHandle,
+    transfer_id: Uuid,
+    stream: &mut TcpStream,
+    file: &mut tokio::fs::File,
+    header: &FileHeader,
+) -> std::io::Result<()> {
     let mut buf = [0u8; IO_BUF_SIZE];
     let mut received: u64 = 0;
     let mut last_emit = Instant::now();
@@ -312,22 +401,55 @@ async fn receive_one_file(
             break;
         }
     }
-
-    let _ = app.emit(
-        "transfer-complete",
-        FileDoneDto {
-            transfer_id,
-            file_name: header.file_name,
-        },
-    );
     Ok(())
+}
+
+/// Saves an incoming file into the device's public Downloads directory via
+/// MediaStore, so it shows up in the Files app / Downloads app immediately —
+/// unlike the app's private storage, which is invisible to other apps.
+#[cfg(target_os = "android")]
+async fn receive_to_public_downloads(
+    app: &AppHandle,
+    transfer_id: Uuid,
+    stream: &mut TcpStream,
+    header: &FileHeader,
+    safe_name: &std::ffi::OsStr,
+) -> std::io::Result<()> {
+    let afs = app.android_fs_async();
+    afs.public_storage()
+        .request_permission()
+        .await
+        .map_err(std::io::Error::from)?;
+
+    let uri = afs
+        .public_storage()
+        .create_new_file_with_pending(None, PublicGeneralPurposeDir::Download, safe_name, None)
+        .await
+        .map_err(std::io::Error::from)?;
+
+    let std_file = afs
+        .open_file_writable(&uri)
+        .await
+        .map_err(std::io::Error::from)?;
+    let mut file = tokio::fs::File::from_std(std_file);
+
+    let result = stream_body(app, transfer_id, stream, &mut file, header).await;
+    match &result {
+        Ok(()) => {
+            let _ = afs.public_storage().set_pending(&uri, false).await;
+        }
+        Err(_) => {
+            let _ = afs.remove_file(&uri).await;
+        }
+    }
+    result
 }
 
 // ---- Sending ---------------------------------------------------------------
 
 /// Kicks off a transfer to `peer_id` in the background and returns the
 /// transfer id immediately; progress/decision/completion arrive as events.
-pub async fn send(app: AppHandle, peer_id: Uuid, paths: Vec<String>) -> std::io::Result<Uuid> {
+pub async fn send(app: AppHandle, peer_id: Uuid, picked: Vec<PickedFile>) -> std::io::Result<Uuid> {
     let peer = {
         let table = app.state::<PeerTable>();
         let map = table.0.lock().await;
@@ -336,17 +458,12 @@ pub async fn send(app: AppHandle, peer_id: Uuid, paths: Vec<String>) -> std::io:
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "peer not found"))?
     };
 
-    let mut files = Vec::with_capacity(paths.len());
-    for p in &paths {
-        let meta = tokio::fs::metadata(p).await?;
-        let name = Path::new(p)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))?
-            .to_string();
+    let mut files = Vec::with_capacity(picked.len());
+    for f in &picked {
+        let size = source_len(&app, &f.id).await?;
         files.push(FileMeta {
-            name,
-            size: meta.len(),
+            name: f.name.clone(),
+            size,
         });
     }
 
@@ -364,9 +481,10 @@ pub async fn send(app: AppHandle, peer_id: Uuid, paths: Vec<String>) -> std::io:
     };
 
     let control_addr = SocketAddr::new(peer.addr, peer.tcp_port);
+    let source_ids: Vec<String> = picked.into_iter().map(|f| f.id).collect();
     let app_task = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = run_send(app_task.clone(), control_addr, manifest, paths).await {
+        if let Err(e) = run_send(app_task.clone(), control_addr, manifest, source_ids).await {
             let _ = app_task.emit(
                 "transfer-error",
                 TransferErrorDto {
@@ -385,7 +503,7 @@ async fn run_send(
     app: AppHandle,
     control_addr: SocketAddr,
     manifest: TransferManifest,
-    paths: Vec<String>,
+    source_ids: Vec<String>,
 ) -> std::io::Result<()> {
     let transfer_id = manifest.transfer_id;
 
@@ -417,7 +535,7 @@ async fn run_send(
     };
 
     let data_addr = SocketAddr::new(control_addr.ip(), decision.data_port);
-    let jobs: VecDeque<(String, FileMeta)> = paths.into_iter().zip(manifest.files).collect();
+    let jobs: VecDeque<(String, FileMeta)> = source_ids.into_iter().zip(manifest.files).collect();
     let queue = Arc::new(Mutex::new(jobs));
 
     let mut handles = Vec::new();
@@ -427,8 +545,8 @@ async fn run_send(
         handles.push(tokio::spawn(async move {
             loop {
                 let next = { queue.lock().await.pop_front() };
-                let Some((path, meta)) = next else { break };
-                if let Err(e) = send_one_file(&app, transfer_id, data_addr, &path, &meta).await {
+                let Some((id, meta)) = next else { break };
+                if let Err(e) = send_one_file(&app, transfer_id, data_addr, &id, &meta).await {
                     let _ = app.emit(
                         "transfer-error",
                         TransferErrorDto {
@@ -453,7 +571,7 @@ async fn send_one_file(
     app: &AppHandle,
     transfer_id: Uuid,
     data_addr: SocketAddr,
-    path: &str,
+    id: &str,
     meta: &FileMeta,
 ) -> std::io::Result<()> {
     let mut stream = TcpStream::connect(data_addr).await.map_err(|e| {
@@ -465,7 +583,7 @@ async fn send_one_file(
     };
     write_framed(&mut stream, &header).await?;
 
-    let mut file = tokio::fs::File::open(path).await?;
+    let mut file = open_source(app, id).await?;
     let mut buf = [0u8; IO_BUF_SIZE];
     let mut sent: u64 = 0;
     let mut last_emit = Instant::now();

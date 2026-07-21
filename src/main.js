@@ -20,10 +20,6 @@ function formatBytes(n) {
   return `${v.toFixed(1)} ${units[i]}`;
 }
 
-function basename(path) {
-  return path.split(/[\\/]/).pop();
-}
-
 // ---- Peers -----------------------------------------------------------
 
 function renderPeers() {
@@ -116,17 +112,23 @@ function renderTransfers() {
 }
 
 async function sendFilesTo(peer) {
-  const paths = await invoke("pick_files");
-  if (!paths || paths.length === 0) return;
+  const files = await invoke("pick_files");
+  if (!files || files.length === 0) return;
 
-  const transferId = await invoke("send_files", { peerId: peer.deviceId, paths });
+  let transferId;
+  try {
+    transferId = await invoke("send_files", { peerId: peer.deviceId, files });
+  } catch (err) {
+    alert(`Couldn't start transfer: ${err}`);
+    return;
+  }
   const group = ensureTransferGroup(transferId, {
     direction: "out",
     peerLabel: peer.deviceName,
     status: "Waiting for accept…",
   });
-  for (const p of paths) {
-    group.files.set(basename(p), { size: 0, bytesDone: 0, status: "active" });
+  for (const f of files) {
+    group.files.set(f.name, { size: 0, bytesDone: 0, status: "active" });
   }
   renderTransfers();
 }
@@ -155,7 +157,13 @@ function hideIncomingModal() {
 async function respondIncoming(accept) {
   if (!pendingIncoming) return;
   const { transferId, fromDeviceName, files } = pendingIncoming;
-  await invoke("respond_to_transfer", { transferId, accept });
+  try {
+    await invoke("respond_to_transfer", { transferId, accept });
+  } catch (err) {
+    hideIncomingModal();
+    alert(`Couldn't respond to transfer: ${err}`);
+    return;
+  }
   if (accept) {
     const group = ensureTransferGroup(transferId, {
       direction: "in",
