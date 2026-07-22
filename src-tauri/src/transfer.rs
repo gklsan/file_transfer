@@ -16,7 +16,18 @@ use uuid::Uuid;
 use tauri_plugin_android_fs::{AndroidFsExt, FsUri, PublicGeneralPurposeDir};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
-const IO_BUF_SIZE: usize = 64 * 1024;
+const IO_BUF_SIZE: usize = 1024 * 1024;
+const SOCKET_BUF_SIZE: usize = 4 * 1024 * 1024;
+
+/// Disables Nagle's algorithm and widens the kernel send/recv buffers so a
+/// single TCP stream can keep more data in flight — this is the difference
+/// that matters on WiFi, where RTT is higher than on wired LAN.
+fn tune_stream(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let sock = socket2::SockRef::from(stream);
+    let _ = sock.set_recv_buffer_size(SOCKET_BUF_SIZE);
+    let _ = sock.set_send_buffer_size(SOCKET_BUF_SIZE);
+}
 
 // ---- Wire protocol -------------------------------------------------------
 
@@ -200,6 +211,7 @@ async fn control_accept_loop(app: AppHandle, listener: TcpListener) {
             Ok(v) => v,
             Err(_) => continue,
         };
+        tune_stream(&stream);
         tauri::async_runtime::spawn(handle_incoming_control(app.clone(), stream));
     }
 }
@@ -311,6 +323,7 @@ async fn receive_files(
             Ok(v) => v,
             Err(_) => break,
         };
+        tune_stream(&stream);
         let app = app.clone();
         let save_folder = save_folder.clone();
         let remaining = remaining.clone();
@@ -510,6 +523,7 @@ async fn run_send(
     let mut control = TcpStream::connect(control_addr).await.map_err(|e| {
         std::io::Error::new(e.kind(), format!("connecting to {control_addr}: {e}"))
     })?;
+    tune_stream(&control);
     write_framed(&mut control, &manifest).await?;
     let decision: TransferDecision = read_framed(&mut control).await?;
 
@@ -577,6 +591,7 @@ async fn send_one_file(
     let mut stream = TcpStream::connect(data_addr).await.map_err(|e| {
         std::io::Error::new(e.kind(), format!("connecting to {data_addr}: {e}"))
     })?;
+    tune_stream(&stream);
     let header = FileHeader {
         file_name: meta.name.clone(),
         file_size: meta.size,

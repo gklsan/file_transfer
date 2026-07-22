@@ -18,6 +18,11 @@ server, no account.
   framework, no bundler — Tauri's built-in dev/build pipeline serves `src/`
   directly).
 
+See [`docs/`](./docs) for the architecture, high-level, and low-level
+design documents — [architecture.md](./docs/architecture.md),
+[high-level-design.md](./docs/high-level-design.md),
+[low-level-design.md](./docs/low-level-design.md).
+
 ---
 
 ## 1. Prerequisites

@@ -264,6 +264,15 @@ window.addEventListener("DOMContentLoaded", async () => {
   const identity = await invoke("get_identity");
   el("device-name-label").textContent = identity.deviceName;
 
+  const localIps = await invoke("get_local_ips");
+  el("device-ip-label").textContent = localIps.join(", ");
+
+  if (identity.isAndroid) {
+    document.body.classList.add("platform-android");
+    // Android has no folder picker; received files always go to Downloads (see get_identity).
+    el("settings-choose-folder").style.display = "none";
+  }
+
   await refreshPeers();
 
   listen("peers-updated", (evt) => {

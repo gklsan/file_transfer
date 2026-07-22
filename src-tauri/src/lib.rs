@@ -18,6 +18,7 @@ pub fn run() {
             commands::set_save_folder,
             commands::get_quick_mode,
             commands::set_quick_mode,
+            commands::get_local_ips,
             commands::list_peers,
             commands::send_files,
             commands::respond_to_transfer,

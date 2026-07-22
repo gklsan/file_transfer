@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="stylesheet" href="styles.css" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>gklsanTrans</title>
     <script type="module" src="/main.js" defer></script>
   </head>
@@ -15,7 +18,10 @@
         <h1>gklsanTrans</h1>
       </div>
       <div class="device-chip" id="device-chip">
-        <span id="device-name-label">this device</span>
+        <span class="device-chip-text">
+          <span id="device-name-label">this device</span>
+          <span id="device-ip-label" class="device-ip"></span>
+        </span>
         <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings">⚙</button>
       </div>
     </header>

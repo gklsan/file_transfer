@@ -17,6 +17,7 @@ pub struct IdentityDto {
     pub device_id: String,
     pub device_name: String,
     pub save_folder: String,
+    pub is_android: bool,
 }
 
 #[derive(Serialize)]
@@ -42,6 +43,7 @@ pub fn get_identity(app: AppHandle) -> IdentityDto {
         device_id: id.device_id.to_string(),
         device_name: id.device_name.clone(),
         save_folder,
+        is_android: cfg!(target_os = "android"),
     }
 }
 
@@ -80,6 +82,21 @@ pub fn set_quick_mode(app: AppHandle, enabled: bool, max_parallel: u32) -> Resul
     s.enabled = enabled;
     s.max_parallel = max_parallel.max(1);
     Ok(())
+}
+
+/// Non-loopback IPv4 addresses of this device, so the user can confirm which
+/// LAN they're discoverable on (useful with multiple interfaces, e.g. WiFi + hotspot).
+#[tauri::command]
+pub fn get_local_ips() -> Vec<String> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|iface| !iface.is_loopback())
+        .filter_map(|iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) => Some(v4.ip.to_string()),
+            if_addrs::IfAddr::V6(_) => None,
+        })
+        .collect()
 }
 
 #[tauri::command]
