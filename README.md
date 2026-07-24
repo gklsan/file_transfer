@@ -88,6 +88,27 @@ GitHub Actions workflow in this repo (see [§4 CI](#4-ci--releases)).
    output, `src-tauri/gen/android/`, is committed) — you don't need to
    redo it, just `npm install` and build (see below).
 
+### iOS (building/running the iOS app — macOS only)
+
+Building for iPhone/iPad requires a Mac; there is no cross-compile path.
+
+1. **Xcode** (full app, not just the Command Line Tools) + **CocoaPods**
+   (`brew install cocoapods`).
+2. Rust iOS targets (installed automatically by `tauri ios init`, or
+   manually):
+   ```bash
+   rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+   ```
+3. `npx tauri ios init` has already been run for this project (its output,
+   `src-tauri/gen/apple/`, is committed) — you don't need to redo it.
+4. **For the Simulator only, nothing else is needed.** To run on a **real
+   device** or produce an installable build you need an **Apple Developer
+   account** and a signing team/provisioning profile — iOS has no free
+   sideload path (unlike Android's `.apk`). Set your team in Xcode
+   (`src-tauri/gen/apple/*.xcodeproj` → Signing & Capabilities) or pass it to
+   the build; distribution is via the App Store, TestFlight, or ad-hoc
+   provisioning (device UDIDs registered in advance).
+
 ---
 
 ## 2. Running locally (dev mode)
@@ -214,6 +235,42 @@ This deploys to a connected device or running emulator and streams logs.
 > **physical Android phone on the same WiFi network** as your other test
 > device.
 
+### iOS (run on macOS)
+
+Unlike every other target, iOS has **no free "installer" file** — there's no
+`.ipa` you can just download and tap. Any device build must be code-signed
+against an Apple Developer account, and even a test build only runs on devices
+whose UDIDs are in your provisioning profile (or via TestFlight).
+
+**Simulator (no signing, no account needed):**
+```bash
+npm run tauri ios build -- --target aarch64-sim   # unsigned, Simulator only
+```
+
+**Run it live** on the Simulator or a connected device:
+```bash
+npm run ios:dev
+```
+
+**Real device / distributable build** (needs an Apple Developer team):
+```bash
+npm run ios:build     # set your signing team in Xcode first
+```
+This archives and exports a signed `.ipa` under
+`src-tauri/gen/apple/build/`. Distribute it via the App Store, TestFlight, or
+ad-hoc provisioning — see [§1 iOS prerequisites](#ios-buildingrunning-the-ios-app--macos-only).
+
+> **Simulator networking limitation** (same as Android): the iOS Simulator
+> can't see real LAN UDP broadcasts. Use it only to confirm the app builds and
+> renders; do discovery/transfer testing on a **physical iPhone/iPad on the
+> same WiFi network**.
+
+**iOS feature gaps (scaffolded, not yet complete):** folder-send
+(`pick_folder_files`) and choosing a save location are disabled on iOS — the
+dialog plugin has no folder picker on mobile and there's no SAF equivalent
+wired up yet, so received files land in the app's sandbox. Sending individual
+files works. See `pick_folder`/`pick_folder_files` in `src-tauri/src/commands.rs`.
+
 ---
 
 ## 4. Running across real devices
@@ -226,8 +283,8 @@ This deploys to a connected device or running emulator and streams logs.
 3. Click **Send files** on one device, pick files, and the receiving device
    gets an Accept/Reject prompt — nothing transfers until it's accepted.
 4. **Settings** (gear icon) lets you rename the device, change the save
-   folder (desktop only — Android always saves to the app's own storage,
-   no SAF folder picker yet), and toggle **Quick mode** /
+   folder (desktop only — Android and iOS always save to the app's own
+   storage, no folder picker yet), and toggle **Quick mode** /
    max-parallel-connections (default 4) for how many files transfer
    simultaneously.
 
@@ -240,16 +297,19 @@ won't be able to open the control/data TCP connections to you.
 
 ## 5. CI / Releases
 
-`.github/workflows/build.yml` builds all three platforms on every push to
-`main` and on `v*` tags:
+`.github/workflows/build.yml` builds on every push to `main` and on `v*`
+tags:
 
 - **build-macos** → universal `.dmg` / `.app`
 - **build-windows** → `.msi` / `.exe`
 - **build-android** → debug-signed `.apk`
+- **build-ios** → unsigned Simulator build (compile check only; produces no
+  uploadable artifact — a signed `.ipa` needs Apple Developer secrets not
+  configured in CI yet)
 
 Pushing a tag like `v0.1.0` additionally runs the **release** job, which
-attaches all three artifacts to a GitHub Release — the easiest way to get a
-Windows or Android build without owning that hardware:
+attaches the desktop + Android artifacts to a GitHub Release — the easiest way
+to get a Windows or Android build without owning that hardware:
 
 ```bash
 git tag v0.1.0

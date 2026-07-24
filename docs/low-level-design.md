@@ -216,6 +216,11 @@ opaque to the JS layer.
 where `save_folder` defaults to `~/Downloads/gklsan_wifi_transfer` (`identity.rs`,
 user-configurable via Settings → a real native folder picker).
 
+**iOS**: same `tokio::fs` path as desktop, but `save_folder` defaults to the app
+sandbox (`app_data_dir/received`, see `identity::default_save_folder`) since
+there's no user-writable Downloads dir and no folder picker on iOS. Received
+files aren't surfaced in the Files app yet — a future improvement.
+
 **Android**: `receive_to_public_downloads()` writes into the public
 Downloads directory via MediaStore, since the app's private storage
 (originally used, and the root cause of an earlier "received files don't

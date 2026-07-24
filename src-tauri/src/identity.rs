@@ -50,7 +50,10 @@ fn identity_file(app: &AppHandle) -> PathBuf {
 }
 
 fn default_save_folder(app: &AppHandle) -> PathBuf {
-    if cfg!(target_os = "android") {
+    // Mobile (Android + iOS): save into the app's own sandbox, since there's no
+    // freely-writable user Downloads dir. Android further re-routes to a picked
+    // SAF folder / public Downloads via MediaStore in `transfer::receive_one_file`.
+    if cfg!(any(target_os = "android", target_os = "ios")) {
         return app
             .path()
             .app_data_dir()

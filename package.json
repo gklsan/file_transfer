@@ -9,7 +9,9 @@
     "build": "tauri build",
     "dist": "bash scripts/build-local.sh",
     "dist:ci": "bash scripts/build-all-os.sh",
-    "android:release": "bash scripts/android-release-signed.sh"
+    "android:release": "bash scripts/android-release-signed.sh",
+    "ios:dev": "tauri ios dev",
+    "ios:build": "tauri ios build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

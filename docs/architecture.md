@@ -163,14 +163,18 @@ intermediate states to synchronize between Rust and Kotlin.
 
 ## 7. Platform variation points
 
-Only three things differ meaningfully between desktop and Android; the
-protocol, discovery, and UI code are identical everywhere.
+Only a few things differ meaningfully across platforms; the protocol,
+discovery, and UI code are identical everywhere.
 
-| Concern | Desktop (macOS / Windows) | Android |
-|---|---|---|
-| Picking files to send | `tauri-plugin-dialog` native file picker → real filesystem paths | `tauri-plugin-android-fs` SAF picker → `content://` URIs, opened via the plugin's file-descriptor resolution |
-| Saving received files | User-configurable folder (`tokio::fs`, default `~/Downloads/gklsan_wifi_transfer`) | Always the public **Downloads** directory via MediaStore (`PublicStorage::create_new_file_with_pending` / `open_file_writable` / `set_pending`), so files are visible in the Files/Downloads app |
-| Staying alive in the background | OS keeps the process running while the app window exists | Foreground service required (§6) |
+| Concern | Desktop (macOS / Windows) | Android | iOS |
+|---|---|---|---|
+| Picking files to send | `tauri-plugin-dialog` native file picker → real filesystem paths | `tauri-plugin-android-fs` SAF picker → `content://` URIs, opened via the plugin's file-descriptor resolution | `tauri-plugin-dialog` file picker (single files); folder-send not wired up (no mobile folder picker) |
+| Saving received files | User-configurable folder (`tokio::fs`, default `~/Downloads/gklsan_wifi_transfer`) | Always the public **Downloads** directory via MediaStore (`PublicStorage::create_new_file_with_pending` / `open_file_writable` / `set_pending`), so files are visible in the Files/Downloads app | App sandbox (`app_data_dir/received`, plain `tokio::fs`); no Files-app integration yet |
+| Staying alive in the background | OS keeps the process running while the app window exists | Foreground service required (§6) | Not addressed yet (iOS suspends background sockets) |
+
+iOS support is **scaffolded** (`src-tauri/gen/apple/`, builds + runs) but the
+mobile file-handling paths above are stubs — `pick_folder` / `pick_folder_files`
+return empty on iOS (`commands.rs`), and background operation is unimplemented.
 
 See [low-level-design.md](./low-level-design.md) for the exact functions
 and data types behind each of these.

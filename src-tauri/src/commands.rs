@@ -37,6 +37,8 @@ pub fn get_identity(app: AppHandle) -> IdentityDto {
     // filesystem path and is only meaningful on desktop.
     let save_folder = if cfg!(target_os = "android") {
         id.android_save_display.clone().unwrap_or_else(|| "Downloads".to_string())
+    } else if cfg!(target_os = "ios") {
+        "App storage".to_string()
     } else {
         id.save_folder.display().to_string()
     };
@@ -44,7 +46,9 @@ pub fn get_identity(app: AppHandle) -> IdentityDto {
         device_id: id.device_id.to_string(),
         device_name: id.device_name.clone(),
         save_folder,
-        is_android: cfg!(target_os = "android"),
+        // True on any mobile OS; the frontend uses it to hide the desktop-only
+        // folder picker and save-path UI (iOS behaves like Android here).
+        is_android: cfg!(any(target_os = "android", target_os = "ios")),
     }
 }
 
@@ -180,6 +184,7 @@ pub async fn pick_files(app: AppHandle) -> Vec<PickedFile> {
 /// plugin's folder picker isn't available on mobile. On desktop it reuses
 /// the dialog plugin's folder picker and walks the real filesystem.
 #[tauri::command]
+#[cfg_attr(target_os = "ios", allow(unused_variables))]
 pub async fn pick_folder_files(app: AppHandle) -> Vec<PickedFile> {
     #[cfg(target_os = "android")]
     {
@@ -210,7 +215,14 @@ pub async fn pick_folder_files(app: AppHandle) -> Vec<PickedFile> {
         }
         files
     }
-    #[cfg(not(target_os = "android"))]
+    // iOS is mobile like Android but has no SAF-equivalent folder picker in the
+    // dialog plugin, so recursive folder-send isn't wired up there yet; users
+    // send individual files via `pick_files` instead.
+    #[cfg(target_os = "ios")]
+    {
+        Vec::new()
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()
@@ -261,6 +273,7 @@ pub async fn pick_folder_files(app: AppHandle) -> Vec<PickedFile> {
 /// On desktop this is a real folder picker; the frontend is expected to
 /// follow up with `set_save_folder` using the returned path.
 #[tauri::command]
+#[cfg_attr(target_os = "ios", allow(unused_variables))]
 pub async fn pick_folder(app: AppHandle) -> Option<String> {
     #[cfg(target_os = "android")]
     {
@@ -278,7 +291,13 @@ pub async fn pick_folder(app: AppHandle) -> Option<String> {
 
         Some(display)
     }
-    #[cfg(not(target_os = "android"))]
+    // iOS saves into the app's own sandbox (like Android's `received/` dir);
+    // there's no user-facing folder picker, so there is nothing to choose.
+    #[cfg(target_os = "ios")]
+    {
+        None
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.dialog()

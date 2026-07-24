@@ -107,6 +107,29 @@ jobs:
           name: gklsan_wifi_transfer-android
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
 
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - run: npm ci
+
+      # Unsigned iOS Simulator build — verifies the app assembles end to end
+      # without an Apple signing identity. A device-installable .ipa needs an
+      # Apple Developer team + provisioning profile (secrets) which aren't
+      # configured yet, so this job produces no uploadable artifact — see README.
+      - name: Build (unsigned, iOS Simulator)
+        run: npm run tauri ios build -- --target aarch64-sim --ci
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build-macos, build-windows, build-android]
