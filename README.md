@@ -1,4 +1,4 @@
-# gklsanTrans
+# Gklsan Wifi Transfer
 
 A minimal, cross-platform (Android / Windows / macOS) app for sending files
 directly between devices on the same WiFi network — no internet, no cloud
@@ -111,8 +111,8 @@ different profile env var:
 
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml
-./src-tauri/target/debug/gklsantrans &
-GKLSANTRANS_PROFILE=b ./src-tauri/target/debug/gklsantrans &
+./src-tauri/target/debug/gklsan_wifi_transfer &
+GKLSAN_WIFI_TRANSFER_PROFILE=b ./src-tauri/target/debug/gklsan_wifi_transfer &
 ```
 
 Each profile gets its own identity file (`identity.json` /
@@ -122,6 +122,31 @@ up as distinct peers to each other within one beacon interval (≤ ~5s).
 ---
 
 ## 3. Building
+
+### One command
+
+A single machine **cannot** cross-build other OSes' installers — Tauri only
+bundles for the host platform. So "build everything" comes in two flavors:
+
+```bash
+npm run dist       # every installer format THIS host OS can make, into dist/
+npm run dist:ci    # macOS + Windows + Android via CI, downloaded into dist-ci/
+```
+
+- **`npm run dist`** ([`scripts/build-local.sh`](scripts/build-local.sh)) runs
+  `tauri build` for the host and collects the result into `dist/`: `.dmg`/`.app`
+  on macOS, `.msi`/`.exe` on Windows, `.deb`/`.rpm`/`.AppImage` on Linux. It also
+  builds the signed Android APK when `ANDROID_HOME` is set, and skips Android
+  otherwise.
+- **`npm run dist:ci`** ([`scripts/build-all-os.sh`](scripts/build-all-os.sh)) is
+  the only way to get every OS's installer from one command: it triggers the
+  GitHub Actions matrix (each OS on its own runner), waits for it, and downloads
+  all artifacts into `dist-ci/`. Needs the `gh` CLI authenticated and push
+  access, and it builds the **pushed** ref — commit & push first, since CI never
+  sees local uncommitted changes.
+
+The per-platform sections below are the manual equivalents if you'd rather run
+one target at a time.
 
 ### macOS
 
@@ -157,7 +182,7 @@ builds a release APK (LTO + strip + R8 shrinking) for the target
 architecture, then zipaligns and signs it with your local
 `~/.android/debug.keystore` — so the result is small **and** installable
 without any extra steps. Output:
-`src-tauri/gen/android/app/build/outputs/apk/universal/release/gklsanTrans-release-signed.apk`.
+`src-tauri/gen/android/app/build/outputs/apk/universal/release/gklsan_wifi_transfer-release-signed.apk`.
 Install via `adb install <path>` or copy it to the phone and tap it (allow
 "install from unknown sources" the first time). Only files with
 **`-signed`** in the name are ever installable —
@@ -196,7 +221,7 @@ This deploys to a connected device or running emulator and streams logs.
 1. Put all devices on the **same WiFi network** (same subnet — most home
    networks are fine; corporate/guest networks sometimes isolate clients
    from each other, which will break discovery).
-2. Launch gklsanTrans on each device. They should appear in each other's
+2. Launch Gklsan Wifi Transfer on each device. They should appear in each other's
    "Nearby devices" list within a few seconds.
 3. Click **Send files** on one device, pick files, and the receiving device
    gets an Accept/Reject prompt — nothing transfers until it's accepted.
@@ -207,7 +232,7 @@ This deploys to a connected device or running emulator and streams logs.
    simultaneously.
 
 If a firewall is active (Windows Defender Firewall, macOS Application
-Firewall), you may be prompted to allow gklsanTrans to accept incoming
+Firewall), you may be prompted to allow Gklsan Wifi Transfer to accept incoming
 network connections the first time it runs — allow it, otherwise peers
 won't be able to open the control/data TCP connections to you.
 
@@ -233,7 +258,9 @@ git push origin v0.1.0
 
 For manual/non-tag runs, artifacts are still uploaded per-job and
 downloadable from the Actions run page (Actions → the workflow run →
-Artifacts section) for 90 days by default.
+Artifacts section) for 90 days by default. `npm run dist:ci` automates that
+whole loop — dispatch the workflow, wait, and pull every artifact into
+`dist-ci/` locally (see [§3 One command](#one-command)).
 
 ---
 
@@ -268,7 +295,7 @@ Artifacts section) for 90 days by default.
   machine is already bound to UDP 58211 without `SO_REUSEPORT` support
   (unlikely, but a stale process from a previous run can hold the port —
   `lsof -i :58211` to check), and confirm both processes actually started
-  (`ps aux | grep gklsantrans`).
+  (`ps aux | grep gklsan_wifi_transfer`).
 - **Android build fails on NDK/SDK version mismatches**: re-run
   `sdkmanager --list_installed` and make sure the `ndk;<version>` folder
   matches what `ANDROID_NDK_HOME` points at.

@@ -59,7 +59,7 @@ Every device continuously broadcasts "I exist, here's my name and where to
 reach me" and listens for the same from others, maintaining a rolling list
 that expires entries not re-heard within 10 seconds. This is symmetric and
 connectionless — there's no client/server distinction between two
-gklsanTrans instances.
+Gklsan Wifi Transfer instances.
 
 ### 5.2 Send
 

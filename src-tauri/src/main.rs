@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    gklsantrans_lib::run()
+    gklsan_wifi_transfer_lib::run()
 }

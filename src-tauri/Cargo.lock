@@ -1278,7 +1278,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "gklsantrans"
+name = "gklsan_wifi_transfer"
 version = "0.1.0"
 dependencies = [
  "hostname",

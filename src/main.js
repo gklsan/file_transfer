@@ -20,6 +20,33 @@ function formatBytes(n) {
   return `${v.toFixed(1)} ${units[i]}`;
 }
 
+function formatDuration(ms) {
+  if (ms == null || Number.isNaN(ms)) return "";
+  const totalSeconds = ms / 1000;
+  if (totalSeconds < 1) return `${Math.max(0, Math.round(ms))} ms`;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.round(totalSeconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
+// `startedAt` is set once the transfer actually starts moving bytes (not
+// when it's created), so time spent waiting for the other side to accept
+// doesn't get counted against the average speed.
+function transferStats(group) {
+  if (!group.startedAt) return null;
+  let totalSize = 0;
+  let totalDone = 0;
+  for (const file of group.files.values()) {
+    totalSize += file.size || 0;
+    totalDone += file.bytesDone || 0;
+  }
+  const endedAt = group.completedAt ?? Date.now();
+  const elapsedMs = Math.max(0, endedAt - group.startedAt);
+  const speed = elapsedMs > 0 ? totalDone / (elapsedMs / 1000) : 0;
+  return { totalSize, totalDone, elapsedMs, speed };
+}
+
 // ---- Peers -----------------------------------------------------------
 
 function renderPeers() {
@@ -40,11 +67,15 @@ function renderPeers() {
         <span class="peer-name"></span>
         <span class="peer-platform"></span>
       </div>
-      <button class="btn btn-primary">Send files</button>
+      <div class="peer-actions">
+        <button class="btn btn-primary btn-send-files">Send files</button>
+        <button class="btn btn-secondary btn-send-folder">Send folder</button>
+      </div>
     `;
     li.querySelector(".peer-name").textContent = peer.deviceName;
     li.querySelector(".peer-platform").textContent = peer.platform;
-    li.querySelector("button").addEventListener("click", () => sendFilesTo(peer));
+    li.querySelector(".btn-send-files").addEventListener("click", () => sendFilesTo(peer));
+    li.querySelector(".btn-send-folder").addEventListener("click", () => sendFolderTo(peer));
     list.appendChild(li);
   }
 }
@@ -61,7 +92,17 @@ async function refreshPeers() {
 function ensureTransferGroup(transferId, defaults) {
   let group = transfers.get(transferId);
   if (!group) {
-    group = { direction: defaults.direction, peerLabel: defaults.peerLabel, status: defaults.status, files: new Map() };
+    group = {
+      direction: defaults.direction,
+      peerLabel: defaults.peerLabel,
+      status: defaults.status,
+      files: new Map(),
+      // Incoming groups are only created once accepted, so bytes start
+      // moving right away; outgoing groups start counting once the peer
+      // accepts (see onTransferDecision/onTransferProgress).
+      startedAt: defaults.direction === "in" ? Date.now() : null,
+      completedAt: null,
+    };
     transfers.set(transferId, group);
   }
   return group;
@@ -85,8 +126,16 @@ function renderTransfers() {
         <span>${arrow} ${group.peerLabel}</span>
         <span class="transfer-group-status"></span>
       </div>
+      <div class="transfer-group-stats"></div>
     `;
     wrap.querySelector(".transfer-group-status").textContent = group.status;
+
+    const stats = transferStats(group);
+    if (stats && (stats.totalDone > 0 || stats.totalSize > 0)) {
+      const sizeLabel = formatBytes(stats.totalSize > 0 ? stats.totalSize : stats.totalDone);
+      wrap.querySelector(".transfer-group-stats").textContent =
+        `${sizeLabel} · ${formatDuration(stats.elapsedMs)} · ${formatBytes(stats.speed)}/s avg`;
+    }
 
     for (const [fileName, file] of group.files) {
       const pct = file.size ? Math.min(100, Math.round((file.bytesDone / file.size) * 100)) : 0;
@@ -99,11 +148,16 @@ function renderTransfers() {
       `;
       row.querySelector(".file-row-name").textContent = fileName;
       row.querySelector(".file-row-pct").textContent =
-        file.status === "error" ? "error" : `${pct}% · ${formatBytes(file.bytesDone)} / ${formatBytes(file.size)}`;
+        file.status === "error"
+          ? "error"
+          : file.status === "queued"
+            ? "queued"
+            : `${pct}% · ${formatBytes(file.bytesDone)} / ${formatBytes(file.size)}`;
       const fill = row.querySelector(".progress-fill");
       fill.style.width = `${pct}%`;
       if (file.status === "done") fill.classList.add("done");
       if (file.status === "error") fill.classList.add("error");
+      if (file.status === "queued") fill.classList.add("queued");
       wrap.appendChild(row);
     }
 
@@ -111,8 +165,7 @@ function renderTransfers() {
   }
 }
 
-async function sendFilesTo(peer) {
-  const files = await invoke("pick_files");
+async function sendPickedTo(peer, files) {
   if (!files || files.length === 0) return;
 
   let transferId;
@@ -127,10 +180,23 @@ async function sendFilesTo(peer) {
     peerLabel: peer.deviceName,
     status: "Waiting for accept…",
   });
+  // Every file starts "queued" — only the ones actually in flight (bounded by
+  // the max-parallel setting) flip to "active" once their first progress
+  // event arrives, in onTransferProgress.
   for (const f of files) {
-    group.files.set(f.name, { size: 0, bytesDone: 0, status: "active" });
+    group.files.set(f.name, { size: 0, bytesDone: 0, status: "queued" });
   }
   renderTransfers();
+}
+
+async function sendFilesTo(peer) {
+  const files = await invoke("pick_files");
+  await sendPickedTo(peer, files);
+}
+
+async function sendFolderTo(peer) {
+  const files = await invoke("pick_folder_files");
+  await sendPickedTo(peer, files);
 }
 
 // ---- Incoming request modal --------------------------------------------
@@ -170,8 +236,11 @@ async function respondIncoming(accept) {
       peerLabel: fromDeviceName,
       status: "Receiving…",
     });
+    // Mirrors sendPickedTo: files sit "queued" until the receive side
+    // actually opens a connection for them (bounded by the sender's
+    // max-parallel setting), which shows up as the first progress event.
     for (const f of files) {
-      group.files.set(f.name, { size: f.size, bytesDone: 0, status: "active" });
+      group.files.set(f.name, { size: f.size, bytesDone: 0, status: "queued" });
     }
   }
   renderTransfers();
@@ -219,6 +288,7 @@ async function onTransferProgress(payload) {
   if (file.status !== "error") file.status = bytesDone >= totalBytes ? "done" : "active";
   group.files.set(fileName, file);
   if (group.status === "Waiting for accept…") group.status = "Sending…";
+  group.startedAt = group.startedAt ?? Date.now();
   renderTransfers();
 }
 
@@ -237,6 +307,11 @@ function onTransferDecision(payload) {
   const group = transfers.get(payload.transferId);
   if (!group) return;
   group.status = payload.accepted ? "Sending…" : "Rejected";
+  if (payload.accepted) {
+    group.startedAt = group.startedAt ?? Date.now();
+  } else {
+    group.completedAt = Date.now();
+  }
   renderTransfers();
 }
 
@@ -244,6 +319,7 @@ function onTransferBatchComplete(payload) {
   const group = transfers.get(payload.transferId);
   if (!group) return;
   group.status = "Complete";
+  group.completedAt = group.completedAt ?? Date.now();
   renderTransfers();
 }
 
@@ -256,6 +332,7 @@ function onTransferError(payload) {
     group.files.set(payload.fileName, file);
   } else {
     group.status = `Error: ${payload.message}`;
+    group.completedAt = group.completedAt ?? Date.now();
   }
   renderTransfers();
 }
@@ -269,8 +346,6 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   if (identity.isAndroid) {
     document.body.classList.add("platform-android");
-    // Android has no folder picker; received files always go to Downloads (see get_identity).
-    el("settings-choose-folder").style.display = "none";
   }
 
   await refreshPeers();
@@ -298,8 +373,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   el("settings-max-parallel").addEventListener("change", applyQuickMode);
   el("settings-choose-folder").addEventListener("click", async () => {
     const folder = await invoke("pick_folder");
-    if (folder) {
-      el("settings-save-folder").value = folder;
+    if (!folder) return;
+    el("settings-save-folder").value = folder;
+    // On Android, pick_folder persists the chosen SAF directory itself (the
+    // returned value is just a display name, not a usable path) — calling
+    // set_save_folder there would only overwrite the unrelated desktop path
+    // field with that display name.
+    if (!identity.isAndroid) {
       await invoke("set_save_folder", { path: folder });
     }
   });

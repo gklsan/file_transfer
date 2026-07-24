@@ -1,4 +1,4 @@
-package com.gokul.gklsantrans
+package com.gokul.gklsanwifitransfer
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -53,7 +53,7 @@ class TransferForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("gklsanTrans")
+            .setContentTitle("Gklsan Wifi Transfer")
             .setContentText("Ready to send and receive files on this network")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(contentIntent)
@@ -71,7 +71,7 @@ class TransferForegroundService : Service() {
                     "Background transfers",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Keeps gklsanTrans reachable for file transfers while it's in the background"
+                    description = "Keeps Gklsan Wifi Transfer reachable for file transfers while it's in the background"
                 }
                 manager.createNotificationChannel(channel)
             }
@@ -79,7 +79,7 @@ class TransferForegroundService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "gklsantrans_transfer"
+        const val CHANNEL_ID = "gklsan_wifi_transfer"
         const val NOTIFICATION_ID = 1
     }
 }

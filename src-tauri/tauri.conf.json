@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "gklsanTrans",
+  "productName": "Gklsan Wifi Transfer",
   "version": "0.1.0",
-  "identifier": "com.gokul.gklsantrans",
+  "identifier": "com.gokul.gklsanwifitransfer",
   "build": {
     "frontendDist": "../src"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "gklsanTrans",
+        "title": "Gklsan Wifi Transfer",
         "width": 900,
         "height": 640,
         "minWidth": 640,

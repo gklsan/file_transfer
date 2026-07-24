@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 /// Deliberately different from LocalSend's default (53317) so a real
-/// LocalSend instance on the same LAN isn't confused for a gklsanTrans peer.
+/// LocalSend instance on the same LAN isn't confused for a gklsan_wifi_transfer peer.
 pub const DISCOVERY_PORT: u16 = 58211;
 const BEACON_INTERVAL: Duration = Duration::from_secs(3);
 const PEER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -124,7 +124,7 @@ async fn beacon_loop(app: AppHandle, socket: Arc<UdpSocket>, tcp_port: u16) {
             guard.device_name.clone()
         };
         let beacon = Beacon {
-            app: "gklsanTrans".to_string(),
+            app: "gklsan_wifi_transfer".to_string(),
             protocol_version: 1,
             device_id,
             device_name,
@@ -156,7 +156,7 @@ async fn listen_loop(app: AppHandle, socket: Arc<UdpSocket>) {
         let Ok(beacon) = serde_json::from_slice::<Beacon>(&buf[..len]) else {
             continue;
         };
-        if beacon.app != "gklsanTrans" || beacon.device_id == my_id {
+        if beacon.app != "gklsan_wifi_transfer" || beacon.device_id == my_id {
             continue;
         }
         let peer = PeerInfo {

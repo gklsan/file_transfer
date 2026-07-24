@@ -17,7 +17,7 @@ use tauri_plugin_android_fs::{AndroidFsExt, FsUri, PublicGeneralPurposeDir};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const IO_BUF_SIZE: usize = 1024 * 1024;
-const SOCKET_BUF_SIZE: usize = 4 * 1024 * 1024;
+const SOCKET_BUF_SIZE: usize = 8 * 1024 * 1024;
 
 /// Disables Nagle's algorithm and widens the kernel send/recv buffers so a
 /// single TCP stream can keep more data in flight — this is the difference
@@ -37,10 +37,13 @@ pub struct FileMeta {
     pub size: u64,
 }
 
-/// A file chosen via `pick_files`. `id` is opaque to the frontend: on desktop
-/// it's a real filesystem path, on Android it's a JSON-encoded
-/// `FsUri` (files picked via Storage Access Framework are exposed only as
-/// `content://` URIs, which `std`/`tokio` fs calls cannot open directly).
+/// A file chosen via `pick_files`/`pick_folder_files`. `id` is opaque to the
+/// frontend: on desktop it's a real filesystem path, on Android it's a
+/// JSON-encoded `FsUri` (files picked via Storage Access Framework are
+/// exposed only as `content://` URIs, which `std`/`tokio` fs calls cannot
+/// open directly). `name` is normally just a file name, but when the file
+/// came from a picked folder it's a `/`-joined relative path (folder name
+/// included) so the receiver can reconstruct the folder structure.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PickedFile {
@@ -345,6 +348,26 @@ async fn receive_files(
     }
 }
 
+/// Validates a wire-provided file name (which may be a `/`-joined relative
+/// path when the sender picked a folder) and rejects anything that could
+/// escape `save_folder` — absolute paths, `..`, or empty paths. Every
+/// remaining component is used as-is to reconstruct the sender's folder
+/// structure on receive.
+fn sanitize_relative_path(raw: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            std::path::Component::Normal(part) => out.push(part),
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 async fn receive_one_file(
     app: &AppHandle,
     transfer_id: Uuid,
@@ -354,17 +377,18 @@ async fn receive_one_file(
     let _ = save_folder; // only used on desktop; see below
     let header: FileHeader = read_framed(&mut stream).await?;
 
-    let safe_name = Path::new(&header.file_name)
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?
-        .to_owned();
+    let relative_path = sanitize_relative_path(&header.file_name)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"))?;
 
     #[cfg(target_os = "android")]
-    receive_to_public_downloads(app, transfer_id, &mut stream, &header, &safe_name).await?;
+    receive_on_android(app, transfer_id, &mut stream, &header, &relative_path).await?;
 
     #[cfg(not(target_os = "android"))]
     {
-        let dest_path = save_folder.join(&safe_name);
+        let dest_path = save_folder.join(&relative_path);
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
         let mut file = tokio::fs::File::create(&dest_path).await?;
         stream_body(app, transfer_id, &mut stream, &mut file, &header).await?;
     }
@@ -388,17 +412,33 @@ async fn stream_body(
     file: &mut tokio::fs::File,
     header: &FileHeader,
 ) -> std::io::Result<()> {
-    let mut buf = [0u8; IO_BUF_SIZE];
+    // Double-buffer so disk writes overlap network reads: while the current
+    // chunk is written to disk, the next is pulled off the socket concurrently.
+    let mut cur = vec![0u8; IO_BUF_SIZE];
+    let mut next = vec![0u8; IO_BUF_SIZE];
     let mut received: u64 = 0;
     let mut last_emit = Instant::now();
+    let mut n = stream.read(&mut cur).await?;
     loop {
-        let n = stream.read(&mut buf).await?;
         if n == 0 {
             break;
         }
-        file.write_all(&buf[..n]).await?;
         received += n as u64;
-        if last_emit.elapsed() >= PROGRESS_INTERVAL || received >= header.file_size {
+        let done = received >= header.file_size;
+
+        let next_n = if done {
+            // Last chunk: don't speculatively read past the file body, or the
+            // read would block until the sender drops the connection.
+            file.write_all(&cur[..n]).await?;
+            0
+        } else {
+            let (write_res, read_res) =
+                tokio::join!(file.write_all(&cur[..n]), stream.read(&mut next));
+            write_res?;
+            read_res?
+        };
+
+        if last_emit.elapsed() >= PROGRESS_INTERVAL || done {
             let _ = app.emit(
                 "transfer-progress",
                 ProgressDto {
@@ -410,23 +450,86 @@ async fn stream_body(
             );
             last_emit = Instant::now();
         }
-        if received >= header.file_size {
+        if done {
             break;
         }
+        std::mem::swap(&mut cur, &mut next);
+        n = next_n;
     }
     Ok(())
+}
+
+/// Dispatches an incoming file to the user's chosen SAF directory
+/// (`IdentityState::android_save_uri`, set via the `pick_folder` command) if
+/// one is set, otherwise falls back to the public Downloads directory —
+/// the historical default before folder selection was supported on Android.
+#[cfg(target_os = "android")]
+async fn receive_on_android(
+    app: &AppHandle,
+    transfer_id: Uuid,
+    stream: &mut TcpStream,
+    header: &FileHeader,
+    relative_path: &Path,
+) -> std::io::Result<()> {
+    let custom_dir = {
+        let state = app.state::<IdentityState>();
+        let guard = state.0.lock().unwrap();
+        guard.android_save_uri.clone()
+    };
+
+    match custom_dir {
+        Some(uri_json) => {
+            receive_to_custom_dir(app, transfer_id, stream, header, relative_path, &uri_json).await
+        }
+        None => receive_to_public_downloads(app, transfer_id, stream, header, relative_path).await,
+    }
+}
+
+/// Saves an incoming file into a user-picked SAF directory tree, preserving
+/// any subfolders from `relative_path`. `create_new_file` creates missing
+/// parent directories automatically.
+#[cfg(target_os = "android")]
+async fn receive_to_custom_dir(
+    app: &AppHandle,
+    transfer_id: Uuid,
+    stream: &mut TcpStream,
+    header: &FileHeader,
+    relative_path: &Path,
+    dir_uri_json: &str,
+) -> std::io::Result<()> {
+    let afs = app.android_fs_async();
+    let dir_uri = FsUri::from_json_str(dir_uri_json).map_err(std::io::Error::from)?;
+
+    let uri = afs
+        .create_new_file(&dir_uri, relative_path, None)
+        .await
+        .map_err(std::io::Error::from)?;
+
+    let std_file = afs
+        .open_file_writable(&uri)
+        .await
+        .map_err(std::io::Error::from)?;
+    let mut file = tokio::fs::File::from_std(std_file);
+
+    let result = stream_body(app, transfer_id, stream, &mut file, header).await;
+    if result.is_err() {
+        let _ = afs.remove_file(&uri).await;
+    }
+    result
 }
 
 /// Saves an incoming file into the device's public Downloads directory via
 /// MediaStore, so it shows up in the Files app / Downloads app immediately —
 /// unlike the app's private storage, which is invisible to other apps.
+/// `relative_path` may include subfolders (e.g. a folder the sender picked);
+/// MediaStore creates any missing parent directories under Downloads.
 #[cfg(target_os = "android")]
 async fn receive_to_public_downloads(
     app: &AppHandle,
     transfer_id: Uuid,
     stream: &mut TcpStream,
     header: &FileHeader,
-    safe_name: &std::ffi::OsStr,
+    relative_path: &Path,
 ) -> std::io::Result<()> {
     let afs = app.android_fs_async();
     afs.public_storage()
@@ -436,7 +539,7 @@ async fn receive_to_public_downloads(
 
     let uri = afs
         .public_storage()
-        .create_new_file_with_pending(None, PublicGeneralPurposeDir::Download, safe_name, None)
+        .create_new_file_with_pending(None, PublicGeneralPurposeDir::Download, relative_path, None)
         .await
         .map_err(std::io::Error::from)?;
 
@@ -599,15 +702,20 @@ async fn send_one_file(
     write_framed(&mut stream, &header).await?;
 
     let mut file = open_source(app, id).await?;
-    let mut buf = [0u8; IO_BUF_SIZE];
+    // Double-buffer so the next disk read overlaps the current socket write.
+    let mut cur = vec![0u8; IO_BUF_SIZE];
+    let mut next = vec![0u8; IO_BUF_SIZE];
     let mut sent: u64 = 0;
     let mut last_emit = Instant::now();
+    let mut n = file.read(&mut cur).await?;
     loop {
-        let n = file.read(&mut buf).await?;
         if n == 0 {
             break;
         }
-        stream.write_all(&buf[..n]).await?;
+        let (write_res, read_res) =
+            tokio::join!(stream.write_all(&cur[..n]), file.read(&mut next));
+        write_res?;
+        let next_n = read_res?;
         sent += n as u64;
         if last_emit.elapsed() >= PROGRESS_INTERVAL || sent >= meta.size {
             let _ = app.emit(
@@ -621,6 +729,8 @@ async fn send_one_file(
             );
             last_emit = Instant::now();
         }
+        std::mem::swap(&mut cur, &mut next);
+        n = next_n;
     }
 
     let _ = app.emit(

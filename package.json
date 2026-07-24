@@ -1,10 +1,14 @@
 {
-  "name": "gklsantrans",
+  "name": "gklsan_wifi_transfer",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "dist": "bash scripts/build-local.sh",
+    "dist:ci": "bash scripts/build-all-os.sh",
     "android:release": "bash scripts/android-release-signed.sh"
   },
   "devDependencies": {

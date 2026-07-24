@@ -9,7 +9,7 @@ use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
 #[cfg(target_os = "android")]
-use tauri_plugin_android_fs::AndroidFsExt;
+use tauri_plugin_android_fs::{AndroidFsExt, Entry};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,11 +31,12 @@ pub struct QuickModeDto {
 pub fn get_identity(app: AppHandle) -> IdentityDto {
     let state = app.state::<IdentityState>();
     let id = state.0.lock().unwrap();
-    // On Android, received files are saved to the public Downloads directory
-    // via MediaStore (see transfer::receive_to_public_downloads), not to
-    // `id.save_folder` (which is only used to size a now-unused private dir).
+    // On Android, received files go to `id.android_save_uri` if the user
+    // picked a folder (see transfer::receive_one_file), otherwise to the
+    // public Downloads directory via MediaStore. `id.save_folder` is a real
+    // filesystem path and is only meaningful on desktop.
     let save_folder = if cfg!(target_os = "android") {
-        "Downloads".to_string()
+        id.android_save_display.clone().unwrap_or_else(|| "Downloads".to_string())
     } else {
         id.save_folder.display().to_string()
     };
@@ -168,25 +169,123 @@ pub async fn pick_files(app: AppHandle) -> Vec<PickedFile> {
     }
 }
 
-/// Android has no native folder picker (would need Storage Access
-/// Framework's document-tree flow, which the dialog plugin doesn't expose on
-/// mobile); Android instead always saves to app-scoped storage, chosen
-/// automatically in `identity::default_save_folder`. Desktop gets a real
-/// folder picker.
-#[cfg(not(mobile))]
+/// Lets the user pick a whole folder to send, recursively collecting every
+/// file inside it. Each resulting `PickedFile.name` is a `/`-joined path
+/// relative to (and including) the picked folder's own name, e.g.
+/// `"Photos/vacation/img1.jpg"`, so the receiver can rebuild the folder
+/// structure (see `transfer::sanitize_relative_path`).
+///
+/// On Android this uses the Storage Access Framework's document-tree picker
+/// (`Picker::pick_dir`) and its recursive `read_dir`, since the dialog
+/// plugin's folder picker isn't available on mobile. On desktop it reuses
+/// the dialog plugin's folder picker and walks the real filesystem.
 #[tauri::command]
-pub async fn pick_folder(app: AppHandle) -> Option<String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .pick_folder(move |result: Option<tauri_plugin_dialog::FilePath>| {
-            let _ = tx.send(result);
-        });
-    rx.await.ok().flatten().map(|p| p.to_string())
+pub async fn pick_folder_files(app: AppHandle) -> Vec<PickedFile> {
+    #[cfg(target_os = "android")]
+    {
+        let afs = app.android_fs_async();
+        let Ok(Some(root_uri)) = afs.picker().pick_dir(None, false).await else {
+            return Vec::new();
+        };
+        let root_name = afs.get_name_or_last_path_segment(&root_uri).await;
+
+        let mut files = Vec::new();
+        let mut stack = vec![(root_uri, root_name)];
+        while let Some((dir_uri, prefix)) = stack.pop() {
+            let Ok(entries) = afs.read_dir(&dir_uri).await else { continue };
+            for entry in entries {
+                match entry {
+                    Entry::Dir { uri, name, .. } => {
+                        stack.push((uri, format!("{prefix}/{name}")));
+                    }
+                    Entry::File { uri, name, .. } => {
+                        let Ok(id) = uri.to_json_string() else { continue };
+                        files.push(PickedFile {
+                            id,
+                            name: format!("{prefix}/{name}"),
+                        });
+                    }
+                }
+            }
+        }
+        files
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .pick_folder(move |result: Option<tauri_plugin_dialog::FilePath>| {
+                let _ = tx.send(result);
+            });
+        let Ok(Some(folder)) = rx.await else { return Vec::new() };
+        let Some(root) = folder.as_path() else { return Vec::new() };
+        let root_name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root.to_string_lossy().into_owned());
+
+        let mut files = Vec::new();
+        let mut stack = vec![(root.to_path_buf(), root_name)];
+        while let Some((dir, prefix)) = stack.pop() {
+            let Ok(mut rd) = tokio::fs::read_dir(&dir).await else { continue };
+            while let Ok(Some(entry)) = rd.next_entry().await {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let rel = format!("{prefix}/{name}");
+                let Ok(file_type) = entry.file_type().await else { continue };
+                if file_type.is_dir() {
+                    stack.push((path, rel));
+                } else if file_type.is_file() {
+                    files.push(PickedFile {
+                        id: path.to_string_lossy().into_owned(),
+                        name: rel,
+                    });
+                }
+            }
+        }
+        files
+    }
 }
 
-#[cfg(mobile)]
+/// Lets the user choose where received files are saved.
+///
+/// On Android this opens the Storage Access Framework's document-tree picker
+/// (there is no plain filesystem folder picker on mobile), persists access
+/// to it so it survives app restarts, and stores it directly on
+/// `IdentityState` (see `transfer::receive_one_file`) since the returned URI
+/// is opaque and can't be treated as a `PathBuf` the way `set_save_folder`
+/// expects. The returned string is only a friendly display name for the
+/// Settings UI — the frontend should not pass it back to `set_save_folder`.
+///
+/// On desktop this is a real folder picker; the frontend is expected to
+/// follow up with `set_save_folder` using the returned path.
 #[tauri::command]
-pub async fn pick_folder(_app: AppHandle) -> Option<String> {
-    None
+pub async fn pick_folder(app: AppHandle) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        let afs = app.android_fs_async();
+        let uri = afs.picker().pick_dir(None, false).await.ok().flatten()?;
+        let _ = afs.picker().persist_uri_permission(&uri).await;
+        let display = afs.get_name_or_last_path_segment(&uri).await;
+        let uri_json = uri.to_json_string().ok()?;
+
+        let state = app.state::<IdentityState>();
+        let mut ident = state.0.lock().unwrap();
+        ident.android_save_uri = Some(uri_json);
+        ident.android_save_display = Some(display.clone());
+        crate::identity::save(&app, &ident);
+
+        Some(display)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .pick_folder(move |result: Option<tauri_plugin_dialog::FilePath>| {
+                let _ = tx.send(result);
+            });
+        rx.await.ok().flatten().map(|p| p.to_string())
+    }
 }

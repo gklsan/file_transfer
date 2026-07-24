@@ -183,6 +183,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -191,6 +193,11 @@ button {
 .peer-meta {
   display: flex;
   flex-direction: column;
+}
+
+.peer-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .peer-name {
@@ -254,6 +261,16 @@ button {
   color: var(--text-dim);
 }
 
+.transfer-group-stats {
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-bottom: 8px;
+}
+
+.transfer-group-stats:empty {
+  display: none;
+}
+
 .file-row {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -298,6 +315,10 @@ button {
 
 .progress-fill.error {
   background: var(--danger);
+}
+
+.progress-fill.queued {
+  background: var(--border);
 }
 
 .overlay {

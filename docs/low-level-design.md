@@ -15,7 +15,7 @@ All wire-protocol structs live in `src-tauri/src/transfer.rs` and are
 
 | Field | Type | Notes |
 |---|---|---|
-| `app` | `String` | Always `"gklsanTrans"`; used to ignore beacons from unrelated apps sharing the port |
+| `app` | `String` | Always `"gklsan_wifi_transfer"`; used to ignore beacons from unrelated apps sharing the port |
 | `protocol_version` | `u8` | Currently `1`, not yet enforced against mismatches |
 | `device_id` | `Uuid` | Stable per-install identity |
 | `device_name` | `String` | User-editable display name |
@@ -118,7 +118,7 @@ sequenceDiagram
 | `broadcast_addresses()` | Returns every non-loopback interface's subnet-directed broadcast address, plus `255.255.255.255` as a fallback — more reliable than the global broadcast alone, especially on Android |
 | `spawn(app, tcp_port)` | Spawns the three long-lived tasks below |
 | `beacon_loop` | Every `BEACON_INTERVAL` (3s), sends a `Beacon` to every address from `broadcast_addresses()` |
-| `listen_loop` | Receives beacons, ignores its own (`device_id == my_id`) and non-`gklsanTrans` senders, upserts into `PeerTable`, keyed by `device_id`, using the beacon's *source address* as `PeerInfo.addr` (not a field in the beacon itself) |
+| `listen_loop` | Receives beacons, ignores its own (`device_id == my_id`) and non-`gklsan_wifi_transfer` senders, upserts into `PeerTable`, keyed by `device_id`, using the beacon's *source address* as `PeerInfo.addr` (not a field in the beacon itself) |
 | `prune_loop` | Every `PRUNE_INTERVAL` (2s), removes peers not seen within `PEER_TIMEOUT` (10s) |
 | `emit_peers` | Emits the full current peer list as `"peers-updated"` whenever the table changes |
 
@@ -213,7 +213,7 @@ opaque to the JS layer.
 ### 6.2 Receiving: where files land
 
 **Desktop**: `save_folder.join(safe_name)` via plain `tokio::fs::File::create`,
-where `save_folder` defaults to `~/Downloads/gklsanTrans` (`identity.rs`,
+where `save_folder` defaults to `~/Downloads/gklsan_wifi_transfer` (`identity.rs`,
 user-configurable via Settings → a real native folder picker).
 
 **Android**: `receive_to_public_downloads()` writes into the public

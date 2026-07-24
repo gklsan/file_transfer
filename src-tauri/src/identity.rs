@@ -9,6 +9,16 @@ pub struct Identity {
     pub device_id: Uuid,
     pub device_name: String,
     pub save_folder: PathBuf,
+    /// JSON-encoded `FsUri` of a user-picked SAF directory tree to save
+    /// received files into. Android only; `None` means "use the public
+    /// Downloads directory" (the historical default). Ignored on desktop,
+    /// where `save_folder` is a real, writable path.
+    #[serde(default)]
+    pub android_save_uri: Option<String>,
+    /// Friendly display name for `android_save_uri`, shown in Settings
+    /// instead of the raw content URI. Android only.
+    #[serde(default)]
+    pub android_save_display: Option<String>,
 }
 
 pub struct IdentityState(pub Mutex<Identity>);
@@ -18,16 +28,16 @@ fn default_device_name() -> String {
         .ok()
         .and_then(|h| h.into_string().ok())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "gklsanTrans Device".to_string())
+        .unwrap_or_else(|| "Gklsan Wifi Transfer Device".to_string())
 }
 
 /// Local testing support: running two instances on the same machine (e.g. via
-/// `GKLSANTRANS_PROFILE=b`) needs two independent identities. TCP/UDP ports
+/// `GKLSAN_WIFI_TRANSFER_PROFILE=b`) needs two independent identities. TCP/UDP ports
 /// don't need profile-specific offsets (control/data ports are OS-assigned,
 /// and the discovery socket uses SO_REUSEPORT), so only the identity file
 /// needs suffixing.
 fn identity_file_name() -> String {
-    match std::env::var("GKLSANTRANS_PROFILE") {
+    match std::env::var("GKLSAN_WIFI_TRANSFER_PROFILE") {
         Ok(profile) if !profile.is_empty() => format!("identity-{profile}.json"),
         _ => "identity.json".to_string(),
     }
@@ -50,7 +60,7 @@ fn default_save_folder(app: &AppHandle) -> PathBuf {
     app.path()
         .download_dir()
         .unwrap_or_else(|_| app.path().app_data_dir().expect("app data dir"))
-        .join("gklsanTrans")
+        .join("gklsan_wifi_transfer")
 }
 
 pub fn load_or_create(app: &AppHandle) -> Identity {
@@ -64,6 +74,8 @@ pub fn load_or_create(app: &AppHandle) -> Identity {
         device_id: Uuid::new_v4(),
         device_name: default_device_name(),
         save_folder: default_save_folder(app),
+        android_save_uri: None,
+        android_save_display: None,
     };
     save(app, &identity);
     identity

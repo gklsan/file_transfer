@@ -1,4 +1,4 @@
-package com.gokul.gklsantrans
+package com.gokul.gklsanwifitransfer
 
 import android.Manifest
 import android.content.Intent

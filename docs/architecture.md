@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-gklsanTrans is a peer-to-peer LAN file transfer app, cross-platform via
+Gklsan Wifi Transfer is a peer-to-peer LAN file transfer app, cross-platform via
 Tauri 2: one Rust core, three shells (macOS, Windows, Android), a single
 vanilla HTML/CSS/JS frontend with no framework or bundler. There is no
 server, cloud component, or account of any kind — every device on the same
@@ -96,7 +96,7 @@ src/
 ├── main.js        — all UI logic: rendering, invoke calls, event listeners
 └── styles.css      — styling, incl. Android safe-area/touch-target handling
 
-src-tauri/gen/android/app/src/main/java/com/gokul/gklsantrans/
+src-tauri/gen/android/app/src/main/java/com/gokul/gklsanwifitransfer/
 ├── MainActivity.kt              — starts the foreground service, requests notification permission
 └── TransferForegroundService.kt — keeps the process alive in the background
 ```
@@ -169,7 +169,7 @@ protocol, discovery, and UI code are identical everywhere.
 | Concern | Desktop (macOS / Windows) | Android |
 |---|---|---|
 | Picking files to send | `tauri-plugin-dialog` native file picker → real filesystem paths | `tauri-plugin-android-fs` SAF picker → `content://` URIs, opened via the plugin's file-descriptor resolution |
-| Saving received files | User-configurable folder (`tokio::fs`, default `~/Downloads/gklsanTrans`) | Always the public **Downloads** directory via MediaStore (`PublicStorage::create_new_file_with_pending` / `open_file_writable` / `set_pending`), so files are visible in the Files/Downloads app |
+| Saving received files | User-configurable folder (`tokio::fs`, default `~/Downloads/gklsan_wifi_transfer`) | Always the public **Downloads** directory via MediaStore (`PublicStorage::create_new_file_with_pending` / `open_file_writable` / `set_pending`), so files are visible in the Files/Downloads app |
 | Staying alive in the background | OS keeps the process running while the app window exists | Foreground service required (§6) |
 
 See [low-level-design.md](./low-level-design.md) for the exact functions

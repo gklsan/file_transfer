@@ -19,7 +19,7 @@ KEYSTORE="${ANDROID_DEBUG_KEYSTORE:-$HOME/.android/debug.keystore}"
 OUT_DIR="src-tauri/gen/android/app/build/outputs/apk/universal/release"
 UNSIGNED="$OUT_DIR/app-universal-release-unsigned.apk"
 ALIGNED="$OUT_DIR/aligned.apk"
-SIGNED="$OUT_DIR/gklsanTrans-release-signed.apk"
+SIGNED="$OUT_DIR/gklsan_wifi_transfer-release-signed.apk"
 
 if [ -z "${ANDROID_HOME:-}" ]; then
   echo "error: ANDROID_HOME is not set. See README.md prerequisites." >&2

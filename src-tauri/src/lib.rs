@@ -23,6 +23,7 @@ pub fn run() {
             commands::send_files,
             commands::respond_to_transfer,
             commands::pick_files,
+            commands::pick_folder_files,
             commands::pick_folder,
         ])
         .setup(|app| {
