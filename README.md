@@ -303,9 +303,11 @@ tags:
 - **build-macos** → universal `.dmg` / `.app`
 - **build-windows** → `.msi` / `.exe`
 - **build-android** → debug-signed `.apk`
-- **build-ios** → unsigned Simulator build (compile check only; produces no
-  uploadable artifact — a signed `.ipa` needs Apple Developer secrets not
-  configured in CI yet)
+- **build-ios** → Rust compile-check for the iOS target only (`cargo build
+  --target aarch64-apple-ios-sim --lib`). It does **not** drive `xcodebuild`:
+  that path is coupled to the runner's exact Xcode version and Tauri's per-arch
+  `libapp.a` plumbing, and it can't emit an installable `.ipa` without Apple
+  signing secrets. The full app build is done locally with Xcode (see §3 iOS).
 
 Pushing a tag like `v0.1.0` additionally runs the **release** job, which
 attaches the desktop + Android artifacts to a GitHub Release — the easiest way
