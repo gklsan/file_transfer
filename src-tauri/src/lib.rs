@@ -22,6 +22,9 @@ pub fn run() {
             commands::list_peers,
             commands::send_files,
             commands::respond_to_transfer,
+            commands::pause_transfer,
+            commands::resume_transfer,
+            commands::cancel_transfer,
             commands::pick_files,
             commands::pick_folder_files,
             commands::pick_folder,
@@ -32,6 +35,7 @@ pub fn run() {
             let ident = identity::load_or_create(&handle);
             app.manage(IdentityState(std::sync::Mutex::new(ident)));
             app.manage(transfer::QuickModeState::default());
+            app.manage(transfer::TransferControls::default());
             app.manage(discovery::PeerTable::default());
             app.manage(transfer::PendingIncoming::default());
 

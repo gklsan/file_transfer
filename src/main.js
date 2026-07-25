@@ -102,10 +102,90 @@ function ensureTransferGroup(transferId, defaults) {
       // accepts (see onTransferDecision/onTransferProgress).
       startedAt: defaults.direction === "in" ? Date.now() : null,
       completedAt: null,
+      // Creation order — used to keep the newest in-progress transfer on top.
+      createdAt: Date.now(),
     };
     transfers.set(transferId, group);
   }
   return group;
+}
+
+// A group is "terminal" once it can no longer make progress — completed,
+// rejected, or errored. `completedAt` is stamped in every one of those cases.
+function isTerminalGroup(group) {
+  return group.completedAt != null;
+}
+
+// Above this many files we stop rendering one row per file (a 25GB folder can
+// be thousands of files — that many DOM nodes rebuilt on every progress event
+// freezes the UI) and show a single aggregate progress bar instead.
+const FILE_ROW_LIMIT = 12;
+
+function fileCounts(group) {
+  let done = 0;
+  let error = 0;
+  let active = 0;
+  for (const f of group.files.values()) {
+    if (f.status === "done") done += 1;
+    else if (f.status === "error") error += 1;
+    else if (f.status === "active") active += 1;
+  }
+  return { done, error, active, total: group.files.size };
+}
+
+function progressBar(pct, cls) {
+  const track = document.createElement("div");
+  track.className = "progress-track";
+  const fill = document.createElement("div");
+  fill.className = `progress-fill${cls ? ` ${cls}` : ""}`;
+  fill.style.width = `${pct}%`;
+  track.appendChild(fill);
+  return track;
+}
+
+// Three tiers so the list reads top-to-bottom as "happening now → waiting →
+// done": 0 = actively moving bytes, 1 = pending/queued in the background
+// (accepted but no file in flight yet, or still waiting for accept), 2 = done.
+function groupTier(group) {
+  if (isTerminalGroup(group)) return 2;
+  return fileCounts(group).active > 0 ? 0 : 1;
+}
+
+// Within a group, surface in-flight files first, then queued, then finished.
+const FILE_STATUS_ORDER = { active: 0, queued: 1, done: 2, error: 3 };
+function sortedFileEntries(group) {
+  return Array.from(group.files.entries()).sort((a, b) => {
+    const ra = FILE_STATUS_ORDER[a[1].status] ?? 1;
+    const rb = FILE_STATUS_ORDER[b[1].status] ?? 1;
+    if (ra !== rb) return ra - rb;
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  });
+}
+
+async function pauseTransfer(transferId, group) {
+  group.paused = true;
+  group.status = "Paused";
+  scheduleRender();
+  try {
+    await invoke("pause_transfer", { transferId });
+  } catch (_) {}
+}
+
+async function resumeTransfer(transferId, group) {
+  group.paused = false;
+  group.status = group.direction === "out" ? "Sending…" : "Receiving…";
+  scheduleRender();
+  try {
+    await invoke("resume_transfer", { transferId });
+  } catch (_) {}
+}
+
+async function cancelTransfer(transferId, group) {
+  group.status = "Cancelling…";
+  scheduleRender();
+  try {
+    await invoke("cancel_transfer", { transferId });
+  } catch (_) {}
 }
 
 function renderTransfers() {
@@ -113,80 +193,167 @@ function renderTransfers() {
   const empty = el("transfer-empty");
   list.innerHTML = "";
 
-  const groups = Array.from(transfers.entries()).reverse();
-  empty.style.display = groups.length === 0 ? "block" : "none";
+  // Sending (tier 0) on top, pending/background (tier 1) in the middle,
+  // finished (tier 2) at the bottom. Ties: newest first while active, most
+  // recently finished first once done.
+  const entries = Array.from(transfers.entries()).sort((a, b) => {
+    const ta = groupTier(a[1]);
+    const tb = groupTier(b[1]);
+    if (ta !== tb) return ta - tb;
+    return ta === 2 ? b[1].completedAt - a[1].completedAt : b[1].createdAt - a[1].createdAt;
+  });
+  empty.style.display = entries.length === 0 ? "block" : "none";
 
-  for (const [transferId, group] of groups) {
+  for (const [transferId, group] of entries) {
     const wrap = document.createElement("div");
-    wrap.className = "transfer-group";
+    wrap.className = `transfer-group${isTerminalGroup(group) ? " transfer-group--done" : ""}`;
 
     const arrow = group.direction === "out" ? "→" : "←";
-    wrap.innerHTML = `
-      <div class="transfer-group-header">
-        <span>${arrow} ${group.peerLabel}</span>
-        <span class="transfer-group-status"></span>
-      </div>
-      <div class="transfer-group-stats"></div>
+    const header = document.createElement("div");
+    header.className = "transfer-group-header";
+    header.innerHTML = `
+      <span>${arrow} ${group.peerLabel}</span>
+      <span class="transfer-group-status"></span>
+      <span class="transfer-group-controls"></span>
     `;
-    wrap.querySelector(".transfer-group-status").textContent = group.status;
+    header.querySelector(".transfer-group-status").textContent = group.status;
+    renderGroupControls(header.querySelector(".transfer-group-controls"), transferId, group);
+    wrap.appendChild(header);
 
+    const statsEl = document.createElement("div");
+    statsEl.className = "transfer-group-stats";
     const stats = transferStats(group);
     if (stats && (stats.totalDone > 0 || stats.totalSize > 0)) {
       const sizeLabel = formatBytes(stats.totalSize > 0 ? stats.totalSize : stats.totalDone);
-      wrap.querySelector(".transfer-group-stats").textContent =
+      statsEl.textContent =
         `${sizeLabel} · ${formatDuration(stats.elapsedMs)} · ${formatBytes(stats.speed)}/s avg`;
     }
+    wrap.appendChild(statsEl);
 
-    for (const [fileName, file] of group.files) {
-      const pct = file.size ? Math.min(100, Math.round((file.bytesDone / file.size) * 100)) : 0;
-      const row = document.createElement("div");
-      row.className = "file-row";
-      row.innerHTML = `
-        <span class="file-row-name"></span>
-        <span class="file-row-pct"></span>
-        <div class="progress-track"><div class="progress-fill"></div></div>
-      `;
-      row.querySelector(".file-row-name").textContent = fileName;
-      row.querySelector(".file-row-pct").textContent =
-        file.status === "error"
-          ? "error"
-          : file.status === "queued"
-            ? "queued"
-            : `${pct}% · ${formatBytes(file.bytesDone)} / ${formatBytes(file.size)}`;
-      const fill = row.querySelector(".progress-fill");
-      fill.style.width = `${pct}%`;
-      if (file.status === "done") fill.classList.add("done");
-      if (file.status === "error") fill.classList.add("error");
-      if (file.status === "queued") fill.classList.add("queued");
-      wrap.appendChild(row);
+    if (group.files.size > FILE_ROW_LIMIT) {
+      renderAggregate(wrap, group, stats);
+    } else {
+      for (const [fileName, file] of sortedFileEntries(group)) {
+        wrap.appendChild(fileRow(fileName, file));
+      }
     }
 
     list.appendChild(wrap);
   }
 }
 
+// Pause/Resume + Cancel, only for outgoing transfers the user is still sending.
+// Gated on `startedAt` (the peer has accepted): the backend pause/cancel handle
+// only exists once sending is underway, so showing the buttons earlier would
+// desync the UI from a transfer that can't yet be controlled.
+function renderGroupControls(container, transferId, group) {
+  if (group.direction !== "out" || isTerminalGroup(group) || !group.startedAt) return;
+  const mkBtn = (label, cls, onClick) => {
+    const b = document.createElement("button");
+    b.className = `btn btn-small ${cls}`;
+    b.textContent = label;
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  if (group.paused) {
+    container.appendChild(mkBtn("Resume", "btn-secondary", () => resumeTransfer(transferId, group)));
+  } else {
+    container.appendChild(mkBtn("Pause", "btn-secondary", () => pauseTransfer(transferId, group)));
+  }
+  container.appendChild(mkBtn("Cancel", "btn-danger", () => cancelTransfer(transferId, group)));
+}
+
+// Compact view for big folder transfers: one overall bar + a files-done
+// counter, plus the handful of files currently in flight.
+function renderAggregate(wrap, group, stats) {
+  const counts = fileCounts(group);
+  const totalSize = stats ? stats.totalSize : 0;
+  const totalDone = stats ? stats.totalDone : 0;
+  const pct = totalSize ? Math.min(100, Math.round((totalDone / totalSize) * 100)) : 0;
+
+  const summary = document.createElement("div");
+  summary.className = "file-row";
+  const label = document.createElement("span");
+  label.className = "file-row-name";
+  label.textContent = `${counts.done} / ${counts.total} files${counts.error ? ` · ${counts.error} failed` : ""}`;
+  const pctLabel = document.createElement("span");
+  pctLabel.className = "file-row-pct";
+  pctLabel.textContent = `${pct}% · ${formatBytes(totalDone)} / ${formatBytes(totalSize)}`;
+  summary.appendChild(label);
+  summary.appendChild(pctLabel);
+  summary.appendChild(progressBar(pct, counts.error ? "error" : counts.done === counts.total ? "done" : ""));
+  wrap.appendChild(summary);
+
+  // Show the in-flight files so the user still sees live movement.
+  for (const [fileName, file] of group.files) {
+    if (file.status === "active") wrap.appendChild(fileRow(fileName, file));
+  }
+}
+
+function fileRow(fileName, file) {
+  const pct = file.size ? Math.min(100, Math.round((file.bytesDone / file.size) * 100)) : 0;
+  const row = document.createElement("div");
+  row.className = "file-row";
+  row.innerHTML = `
+    <span class="file-row-name"></span>
+    <span class="file-row-pct"></span>
+    <div class="progress-track"><div class="progress-fill"></div></div>
+  `;
+  row.querySelector(".file-row-name").textContent = fileName;
+  row.querySelector(".file-row-pct").textContent =
+    file.status === "error"
+      ? "error"
+      : file.status === "queued"
+        ? "queued"
+        : `${pct}% · ${formatBytes(file.bytesDone)} / ${formatBytes(file.size)}`;
+  const fill = row.querySelector(".progress-fill");
+  fill.style.width = `${pct}%`;
+  if (file.status === "done") fill.classList.add("done");
+  if (file.status === "error") fill.classList.add("error");
+  if (file.status === "queued") fill.classList.add("queued");
+  return row;
+}
+
+// Coalesce bursts of progress events into a single repaint. A fast multi-file
+// transfer emits progress far faster than the screen needs to update, and
+// rebuilding the list on every event starves the UI.
+//
+// Uses setTimeout, NOT requestAnimationFrame: rAF is paused by the OS/webview
+// whenever the window is unfocused or minimized, which froze the transfer list
+// as soon as the app went to the background. A timer keeps firing there.
+let renderScheduled = false;
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  setTimeout(() => {
+    renderScheduled = false;
+    renderTransfers();
+  }, 100);
+}
+
 async function sendPickedTo(peer, files) {
   if (!files || files.length === 0) return;
 
-  let transferId;
+  let started;
   try {
-    transferId = await invoke("send_files", { peerId: peer.deviceId, files });
+    started = await invoke("send_files", { peerId: peer.deviceId, files });
   } catch (err) {
     alert(`Couldn't start transfer: ${err}`);
     return;
   }
-  const group = ensureTransferGroup(transferId, {
+  const group = ensureTransferGroup(started.transferId, {
     direction: "out",
     peerLabel: peer.deviceName,
     status: "Waiting for accept…",
   });
   // Every file starts "queued" — only the ones actually in flight (bounded by
   // the max-parallel setting) flip to "active" once their first progress
-  // event arrives, in onTransferProgress.
-  for (const f of files) {
-    group.files.set(f.name, { size: 0, bytesDone: 0, status: "queued" });
+  // event arrives, in onTransferProgress. Sizes come back from `send_files`
+  // so the total/percentage are correct before any bytes move.
+  for (const f of started.files) {
+    group.files.set(f.name, { size: f.size, bytesDone: 0, status: "queued" });
   }
-  renderTransfers();
+  scheduleRender();
 }
 
 async function sendFilesTo(peer) {
@@ -243,7 +410,7 @@ async function respondIncoming(accept) {
       group.files.set(f.name, { size: f.size, bytesDone: 0, status: "queued" });
     }
   }
-  renderTransfers();
+  scheduleRender();
   hideIncomingModal();
 }
 
@@ -289,7 +456,7 @@ async function onTransferProgress(payload) {
   group.files.set(fileName, file);
   if (group.status === "Waiting for accept…") group.status = "Sending…";
   group.startedAt = group.startedAt ?? Date.now();
-  renderTransfers();
+  scheduleRender();
 }
 
 function onTransferComplete(payload) {
@@ -300,7 +467,7 @@ function onTransferComplete(payload) {
     file.status = "done";
     file.bytesDone = file.size;
   }
-  renderTransfers();
+  scheduleRender();
 }
 
 function onTransferDecision(payload) {
@@ -312,7 +479,7 @@ function onTransferDecision(payload) {
   } else {
     group.completedAt = Date.now();
   }
-  renderTransfers();
+  scheduleRender();
 }
 
 function onTransferBatchComplete(payload) {
@@ -320,7 +487,16 @@ function onTransferBatchComplete(payload) {
   if (!group) return;
   group.status = "Complete";
   group.completedAt = group.completedAt ?? Date.now();
-  renderTransfers();
+  scheduleRender();
+}
+
+function onTransferCancelled(payload) {
+  const group = transfers.get(payload.transferId);
+  if (!group) return;
+  group.status = "Cancelled";
+  group.paused = false;
+  group.completedAt = group.completedAt ?? Date.now();
+  scheduleRender();
 }
 
 function onTransferError(payload) {
@@ -334,7 +510,7 @@ function onTransferError(payload) {
     group.status = `Error: ${payload.message}`;
     group.completedAt = group.completedAt ?? Date.now();
   }
-  renderTransfers();
+  scheduleRender();
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
@@ -361,6 +537,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   listen("transfer-progress", (evt) => onTransferProgress(evt.payload));
   listen("transfer-complete", (evt) => onTransferComplete(evt.payload));
   listen("transfer-batch-complete", (evt) => onTransferBatchComplete(evt.payload));
+  listen("transfer-cancelled", (evt) => onTransferCancelled(evt.payload));
   listen("transfer-error", (evt) => onTransferError(evt.payload));
 
   el("settings-btn").addEventListener("click", openSettings);

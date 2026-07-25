@@ -231,6 +231,18 @@ button {
   border: 1px solid var(--border);
 }
 
+.btn-danger {
+  background: transparent;
+  color: var(--danger, #e5484d);
+  border: 1px solid var(--danger, #e5484d);
+}
+
+.btn-small {
+  padding: 3px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: default;
@@ -248,17 +260,42 @@ button {
   padding: 10px 12px;
 }
 
+/* Completed / rejected / errored transfers sink to the bottom of the list and
+   dim so in-progress ones stand out. */
+.transfer-group--done {
+  opacity: 0.6;
+}
+
 .transfer-group-header {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 8px;
 }
 
+.transfer-group-header > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .transfer-group-status {
   font-weight: 400;
   color: var(--text-dim);
+}
+
+.transfer-group-controls {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.transfer-group-controls:empty {
+  display: none;
 }
 
 .transfer-group-stats {

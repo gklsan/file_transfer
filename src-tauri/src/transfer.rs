@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use uuid::Uuid;
 
 #[cfg(target_os = "android")]
@@ -186,6 +186,82 @@ impl Default for QuickModeState {
             enabled: true,
             max_parallel: 4,
         }))
+    }
+}
+
+// ---- Outgoing transfer pause/cancel control -------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlState {
+    Running,
+    Paused,
+    Cancelled,
+}
+
+/// Pause/cancel signal for one outgoing transfer. Backed by a `watch` channel
+/// so the streaming workers observe state changes race-free (a plain flag +
+/// `Notify` can drop a wakeup that lands between the flag check and the await).
+pub struct TransferControl {
+    state: watch::Sender<ControlState>,
+}
+
+impl TransferControl {
+    fn new() -> Self {
+        Self {
+            state: watch::channel(ControlState::Running).0,
+        }
+    }
+    fn subscribe(&self) -> watch::Receiver<ControlState> {
+        self.state.subscribe()
+    }
+    fn set(&self, s: ControlState) {
+        let _ = self.state.send(s);
+    }
+    fn is_cancelled(&self) -> bool {
+        *self.state.borrow() == ControlState::Cancelled
+    }
+}
+
+fn rx_cancelled(rx: &watch::Receiver<ControlState>) -> bool {
+    *rx.borrow() == ControlState::Cancelled
+}
+
+/// Blocks while the transfer is paused, returning as soon as it's resumed or
+/// cancelled. Holding here mid-file just leaves the TCP socket idle; the
+/// receiver blocks on its read until bytes resume, so no protocol change or
+/// partial-file bookkeeping is needed.
+async fn wait_while_paused(rx: &mut watch::Receiver<ControlState>) {
+    while *rx.borrow() == ControlState::Paused {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Registry of in-flight outgoing transfers, keyed by transfer id, so the
+/// pause/resume/cancel commands can reach the right `TransferControl`.
+#[derive(Default)]
+pub struct TransferControls(pub Mutex<HashMap<Uuid, Arc<TransferControl>>>);
+
+/// Signals a running outgoing transfer to pause. No-op if it already finished.
+pub async fn pause(app: &AppHandle, transfer_id: Uuid) {
+    if let Some(c) = app.state::<TransferControls>().0.lock().await.get(&transfer_id) {
+        c.set(ControlState::Paused);
+    }
+}
+
+/// Resumes a paused outgoing transfer.
+pub async fn resume(app: &AppHandle, transfer_id: Uuid) {
+    if let Some(c) = app.state::<TransferControls>().0.lock().await.get(&transfer_id) {
+        c.set(ControlState::Running);
+    }
+}
+
+/// Cancels a running or paused outgoing transfer; its workers stop at the next
+/// chunk boundary and drop their connections.
+pub async fn cancel(app: &AppHandle, transfer_id: Uuid) {
+    if let Some(c) = app.state::<TransferControls>().0.lock().await.get(&transfer_id) {
+        c.set(ControlState::Cancelled);
     }
 }
 
@@ -565,7 +641,11 @@ async fn receive_to_public_downloads(
 
 /// Kicks off a transfer to `peer_id` in the background and returns the
 /// transfer id immediately; progress/decision/completion arrive as events.
-pub async fn send(app: AppHandle, peer_id: Uuid, picked: Vec<PickedFile>) -> std::io::Result<Uuid> {
+pub async fn send(
+    app: AppHandle,
+    peer_id: Uuid,
+    picked: Vec<PickedFile>,
+) -> std::io::Result<(Uuid, Vec<FileMeta>)> {
     let peer = {
         let table = app.state::<PeerTable>();
         let map = table.0.lock().await;
@@ -582,6 +662,10 @@ pub async fn send(app: AppHandle, peer_id: Uuid, picked: Vec<PickedFile>) -> std
             size,
         });
     }
+    // Returned to the frontend so the sender's UI knows every file's size up
+    // front (before any bytes move) and can show a correct total/percentage —
+    // important for large folder sends where files start "queued".
+    let files_dto = files.clone();
 
     let transfer_id = Uuid::new_v4();
     let device_name = {
@@ -612,7 +696,7 @@ pub async fn send(app: AppHandle, peer_id: Uuid, picked: Vec<PickedFile>) -> std
         }
     });
 
-    Ok(transfer_id)
+    Ok((transfer_id, files_dto))
 }
 
 async fn run_send(
@@ -655,23 +739,43 @@ async fn run_send(
     let jobs: VecDeque<(String, FileMeta)> = source_ids.into_iter().zip(manifest.files).collect();
     let queue = Arc::new(Mutex::new(jobs));
 
+    // Register the pause/cancel handle for the lifetime of the transfer.
+    let control = Arc::new(TransferControl::new());
+    app.state::<TransferControls>()
+        .0
+        .lock()
+        .await
+        .insert(transfer_id, control.clone());
+
     let mut handles = Vec::new();
     for _ in 0..max_parallel {
         let queue = queue.clone();
         let app = app.clone();
+        let control = control.clone();
         handles.push(tokio::spawn(async move {
+            let mut rx = control.subscribe();
             loop {
+                // Pause between files, and stop pulling new work once cancelled.
+                wait_while_paused(&mut rx).await;
+                if rx_cancelled(&rx) {
+                    break;
+                }
                 let next = { queue.lock().await.pop_front() };
                 let Some((id, meta)) = next else { break };
-                if let Err(e) = send_one_file(&app, transfer_id, data_addr, &id, &meta).await {
-                    let _ = app.emit(
-                        "transfer-error",
-                        TransferErrorDto {
-                            transfer_id,
-                            file_name: Some(meta.name.clone()),
-                            message: e.to_string(),
-                        },
-                    );
+                if let Err(e) = send_one_file(&app, transfer_id, data_addr, &id, &meta, &mut rx).await
+                {
+                    // A cancel surfaces as an error here too — don't report it as
+                    // a failure, the cancel path emits its own terminal event.
+                    if !rx_cancelled(&rx) {
+                        let _ = app.emit(
+                            "transfer-error",
+                            TransferErrorDto {
+                                transfer_id,
+                                file_name: Some(meta.name.clone()),
+                                message: e.to_string(),
+                            },
+                        );
+                    }
                 }
             }
         }));
@@ -680,7 +784,12 @@ async fn run_send(
         let _ = h.await;
     }
 
-    let _ = app.emit("transfer-batch-complete", TransferBatchDto { transfer_id });
+    app.state::<TransferControls>().0.lock().await.remove(&transfer_id);
+    if control.is_cancelled() {
+        let _ = app.emit("transfer-cancelled", TransferBatchDto { transfer_id });
+    } else {
+        let _ = app.emit("transfer-batch-complete", TransferBatchDto { transfer_id });
+    }
     Ok(())
 }
 
@@ -690,6 +799,7 @@ async fn send_one_file(
     data_addr: SocketAddr,
     id: &str,
     meta: &FileMeta,
+    control: &mut watch::Receiver<ControlState>,
 ) -> std::io::Result<()> {
     let mut stream = TcpStream::connect(data_addr).await.map_err(|e| {
         std::io::Error::new(e.kind(), format!("connecting to {data_addr}: {e}"))
@@ -711,6 +821,16 @@ async fn send_one_file(
     loop {
         if n == 0 {
             break;
+        }
+        // Honor pause/cancel at each chunk boundary. Pausing simply stops
+        // writing (socket goes idle, receiver waits); cancelling aborts the
+        // file by returning early and dropping the connection.
+        wait_while_paused(control).await;
+        if rx_cancelled(control) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "transfer cancelled",
+            ));
         }
         let (write_res, read_res) =
             tokio::join!(stream.write_all(&cur[..n]), file.read(&mut next));

@@ -111,19 +111,56 @@ pub async fn list_peers(app: AppHandle) -> Vec<PeerInfo> {
     map.values().cloned().collect()
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendStartedDto {
+    pub transfer_id: String,
+    pub files: Vec<transfer::FileMeta>,
+}
+
 #[tauri::command]
-pub async fn send_files(app: AppHandle, peer_id: String, files: Vec<PickedFile>) -> Result<String, String> {
+pub async fn send_files(
+    app: AppHandle,
+    peer_id: String,
+    files: Vec<PickedFile>,
+) -> Result<SendStartedDto, String> {
     let peer_uuid = Uuid::parse_str(&peer_id).map_err(|e| e.to_string())?;
-    let transfer_id = transfer::send(app, peer_uuid, files)
+    let (transfer_id, metas) = transfer::send(app, peer_uuid, files)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(transfer_id.to_string())
+    Ok(SendStartedDto {
+        transfer_id: transfer_id.to_string(),
+        files: metas,
+    })
 }
 
 #[tauri::command]
 pub async fn respond_to_transfer(app: AppHandle, transfer_id: String, accept: bool) -> Result<(), String> {
     let id = Uuid::parse_str(&transfer_id).map_err(|e| e.to_string())?;
     transfer::respond(app, id, accept).await.map_err(|e| e.to_string())
+}
+
+/// Pause / resume / cancel an outgoing transfer the user is sending. No-ops if
+/// the transfer already finished.
+#[tauri::command]
+pub async fn pause_transfer(app: AppHandle, transfer_id: String) -> Result<(), String> {
+    let id = Uuid::parse_str(&transfer_id).map_err(|e| e.to_string())?;
+    transfer::pause(&app, id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resume_transfer(app: AppHandle, transfer_id: String) -> Result<(), String> {
+    let id = Uuid::parse_str(&transfer_id).map_err(|e| e.to_string())?;
+    transfer::resume(&app, id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_transfer(app: AppHandle, transfer_id: String) -> Result<(), String> {
+    let id = Uuid::parse_str(&transfer_id).map_err(|e| e.to_string())?;
+    transfer::cancel(&app, id).await;
+    Ok(())
 }
 
 /// Wraps the native file picker as a plain command so the bundler-less
